@@ -41,11 +41,12 @@ const RUN_AS_NODE = 'ELECTRON_RUN_AS_NODE';
 
 /**
  * @typedef {Object} Engine
- * @property {'app'|'npm'} kind
- * @property {string} command - Absolute path of the program to start
- * @property {string[]} args - The engine's entry point
- * @property {Record<string, string>} env - Variables the engine needs to start
+ * @property {'app'|'npm'|'http'} kind
+ * @property {string} [command] - Absolute path of the program to start
+ * @property {string[]} [args] - The engine's entry point
+ * @property {Record<string, string>} [env] - Variables the engine needs to start
  * @property {string|null} version
+ * @property {string} [url] - MCP HTTP endpoint
  */
 
 /**
@@ -54,7 +55,7 @@ const RUN_AS_NODE = 'ELECTRON_RUN_AS_NODE';
  * @property {string} name
  * @property {boolean} installed - The tool seems to be on this machine
  * @property {string} configPath
- * @property {'app'|'npm'|'other'|null} engine - What its ssh-manager entry runs; null when there is none
+ * @property {'app'|'npm'|'http'|'other'|null} engine - What its ssh-manager entry runs; null when there is no entry
  * @property {string|null} version - The version of that engine, when it can be read
  */
 
@@ -65,6 +66,7 @@ const RUN_AS_NODE = 'ELECTRON_RUN_AS_NODE';
  * @property {string} home
  * @property {(command: string, args: string[]) => Promise<{code: number, stdout: string, stderr: string}>} run
  * @property {() => import('./desktop-install.js').DesktopStatus} desktop
+ * @property {string|null} httpUrl
  * @property {(name: string) => Promise<string|null>} which - Resolves a command through the user's login shell
  */
 
@@ -215,11 +217,12 @@ async function npmEngine(context) {
 
 /**
  * Which engine an existing entry runs.
- * @param {{command?: string, args?: string[], env?: Record<string, string>}|null|undefined} entry
- * @returns {{engine: 'app'|'npm'|'other'|null, version: string|null}}
+ * @param {{command?: string, args?: string[], env?: Record<string, string>, url?: string}|null|undefined} entry
+ * @returns {{engine: ClientState['engine'], version: string|null}}
  */
 export function describeEntry(entry) {
   if (!entry || typeof entry !== 'object') return { engine: null, version: null };
+  if (typeof entry.url === 'string') return { engine: 'http', version: null };
   const parts = [entry.command, ...(Array.isArray(entry.args) ? entry.args : [])].filter(Boolean).map(String);
   const script = parts.find(part => /[\\/]src[\\/]index\.js$/.test(part));
   const root = script ? path.dirname(path.dirname(script)) : null;
@@ -237,6 +240,7 @@ export function describeEntry(entry) {
  * @param {{env?: Record<string, string>}|null|undefined} previous
  */
 function entryFor(engine, previous) {
+  if (engine.kind === 'http') return { type: 'http', url: engine.url };
   const env = { ...(previous?.env || {}) };
   delete env[RUN_AS_NODE];
   return { command: engine.command, args: engine.args, env: { ...env, ...engine.env } };
@@ -265,7 +269,9 @@ const claudeCode = {
    */
   async write(context, engine) {
     const previous = this.read(context).entry;
-    const entry = { type: 'stdio', ...entryFor(engine, previous) };
+    const entry = engine.kind === 'http'
+      ? entryFor(engine, previous)
+      : { type: 'stdio', ...entryFor(engine, previous) };
     const claude = await context.which('claude');
     if (claude && (context.platform !== 'win32' || /\.exe$/i.test(claude))) {
       // Claude Code's own command, so its own process is the one that writes
@@ -395,14 +401,18 @@ const codex = {
   async write(context, engine) {
     const file = this.configPath(context);
     const text = readText(file) ?? '';
-    const { command, args, env } = entryFor(engine, this.read(context).entry);
+    const configEntry = entryFor(engine, this.read(context).entry);
     const block = [
       `[mcp_servers.${ENTRY_NAME}]`,
-      `command = ${tomlString(command)}`,
-      `args = [${args.map(tomlString).join(', ')}]`,
-      ...(Object.keys(env).length
-        ? [`env = { ${Object.entries(env).map(([key, value]) => `${/^[A-Za-z0-9_-]+$/.test(key) ? key : tomlString(key)} = ${tomlString(value)}`).join(', ')} }`]
-        : []),
+      ...(engine.kind === 'http'
+        ? [`url = ${tomlString(configEntry.url)}`]
+        : [
+          `command = ${tomlString(configEntry.command)}`,
+          `args = [${configEntry.args.map(tomlString).join(', ')}]`,
+          ...(Object.keys(configEntry.env).length
+            ? [`env = { ${Object.entries(configEntry.env).map(([key, value]) => `${/^[A-Za-z0-9_-]+$/.test(key) ? key : tomlString(key)} = ${tomlString(value)}`).join(', ')} }`]
+            : []),
+        ]),
     ].join('\n');
     const next = replaceCodexEntry(text, block);
     try {
@@ -428,6 +438,7 @@ export function agentContext(overrides = {}) {
     home: os.homedir(),
     run: runCommand,
     desktop: () => desktopStatus(),
+    httpUrl: null,
     which: name => whichInLoginShell(name, context),
     ...overrides,
   };
@@ -435,12 +446,21 @@ export function agentContext(overrides = {}) {
 }
 
 /**
+ * @param {Context} context
+ * @returns {Engine|null}
+ */
+function httpEngine(context) {
+  return context.httpUrl ? { kind: 'http', url: context.httpUrl, version: null } : null;
+}
+
+/**
  * Every tool, what its ssh-manager entry runs, and which engines are on offer.
  * @param {Context} [context]
- * @returns {Promise<{engines: {app: Engine|null, npm: Engine|null}, clients: ClientState[]}>}
+ * @returns {Promise<{engines: {app: Engine|null, npm: Engine|null, http?: Engine}, clients: ClientState[]}>}
  */
 export async function agentsStatus(context = agentContext()) {
   const [app, npm] = [appEngine(context), await npmEngine(context)];
+  const http = httpEngine(context);
   const clients = [];
   for (const client of CLIENTS) {
     const { entry } = client.read(context);
@@ -454,24 +474,28 @@ export async function agentsStatus(context = agentContext()) {
       version,
     });
   }
-  return { engines: { app, npm }, clients };
+  return { engines: { app, npm, ...(http ? { http } : {}) }, clients };
 }
 
 /**
  * Point one tool's ssh-manager entry at an engine.
  * @param {string} clientId
- * @param {'app'|'npm'} kind
+ * @param {'app'|'npm'|'http'} kind
  * @param {Context} [context]
  * @returns {Promise<ClientState>}
  */
 export async function useEngine(clientId, kind, context = agentContext()) {
   const client = CLIENTS.find(item => item.id === clientId);
   if (!client) throw Object.assign(new Error(`Unknown tool: ${clientId}`), { status: 404 });
-  const engine = kind === 'app' ? appEngine(context) : kind === 'npm' ? await npmEngine(context) : null;
+  const engine = kind === 'app' ? appEngine(context)
+    : kind === 'npm' ? await npmEngine(context)
+      : kind === 'http' ? httpEngine(context) : null;
   if (!engine) {
-    throw Object.assign(new Error(kind === 'app'
-      ? 'The desktop application is not installed here, or its engine cannot be started from outside it'
-      : 'mcp-ssh-manager is not installed with npm here'), { status: 409 });
+    throw Object.assign(new Error(kind === 'http'
+      ? 'The desktop MCP HTTP service is not running'
+      : kind === 'app'
+        ? 'The desktop application is not installed here, or its engine cannot be started from outside it'
+        : 'mcp-ssh-manager is not installed with npm here'), { status: 409 });
   }
   // Only Claude Desktop has a reason to refuse: it undoes edits made while it runs.
   const busy = 'busy' in client ? await client.busy(context) : null;

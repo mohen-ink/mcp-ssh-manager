@@ -3,6 +3,7 @@
   "Not found on this machine": "本机未找到",
   "Start a new Claude Code session for it to take effect.": "新建一个 Claude Code 会话后生效。",
   "Which ssh-manager your AI tools start": "AI 工具使用的 SSH Manager 引擎",
+  "Choose the desktop app's local HTTP service, npm, or the app engine started by the AI tool. Changing it rewrites that one entry and nothing else.": "选择桌面客户端的本机 HTTP 服务、npm，或由 AI 工具启动的客户端引擎。切换只会改写对应配置项。",
   "An AI tool starts ssh-manager itself, from the command in its settings. It can be the one installed with npm or the one inside the desktop app — the same engine either way; the app's needs no Node. Changing it rewrites that one entry and nothing else.": "AI 工具会按其设置中的命令启动 SSH Manager。可以选择 npm 安装的引擎，或桌面客户端自带的引擎；两者功能相同，客户端引擎无需额外安装 Node。切换仅更新对应的引擎配置项。",
   "Desktop app": "桌面客户端",
   "unknown version": "版本未知",

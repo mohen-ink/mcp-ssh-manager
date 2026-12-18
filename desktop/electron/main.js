@@ -24,6 +24,7 @@
 import { app, BrowserWindow, dialog, Menu, nativeTheme, shell, Tray, nativeImage, Notification } from 'electron';
 import fs from 'fs';
 import os from 'os';
+import { spawn } from 'child_process';
 import path from 'path';
 import { createRequire } from 'module';
 // electron-updater is CommonJS: named imports do not resolve through the bridge.
@@ -167,6 +168,8 @@ function ownInstallation() {
 
 /** @type {import('../../src/control-plane.js').ControlPlane|null} */
 let plane = null;
+let mcpHttpProcess = null;
+let mcpHttpUrl = null;
 /** @type {BrowserWindow|null} */
 let mainWindow = null;
 /** @type {Tray|null} Module-level, or it is garbage collected and vanishes. */
@@ -216,8 +219,45 @@ const appUpdates = {
   },
 };
 
+async function startMcpHttp() {
+  const root = engineRoot();
+  const entry = path.join(root, 'src', 'index.js');
+  const env = { ...process.env, ELECTRON_RUN_AS_NODE: '1', SSH_MANAGER_TRANSPORT: 'http', SSH_MANAGER_HTTP_PORT: smokeTest ? '0' : '39173' };
+  mcpHttpProcess = spawn(process.execPath, [entry], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  mcpHttpProcess.stderr.on('data', chunk => console.error(String(chunk).trimEnd()));
+  let pending = '';
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('MCP HTTP service did not start within 15 seconds')), 15000);
+    mcpHttpProcess.stdout.setEncoding('utf8');
+    mcpHttpProcess.stdout.on('data', chunk => {
+      pending += chunk;
+      const match = pending.match(/SSH_MANAGER_HTTP_READY (http:\/\/127\.0\.0\.1:\d+\/mcp)/);
+      if (match) { clearTimeout(timer); mcpHttpUrl = match[1]; resolve(mcpHttpUrl); }
+    });
+    mcpHttpProcess.once('error', error => { clearTimeout(timer); reject(error); });
+    mcpHttpProcess.once('exit', code => {
+      if (!mcpHttpUrl) { clearTimeout(timer); reject(new Error(`MCP HTTP service exited during startup (${code})`)); }
+      mcpHttpUrl = null;
+    });
+  });
+}
+
+async function stopMcpHttp() {
+  if (!mcpHttpProcess) return;
+  const child = mcpHttpProcess;
+  mcpHttpProcess = null;
+  mcpHttpUrl = null;
+  if (child.exitCode !== null) return;
+  await new Promise(resolve => {
+    child.once('exit', resolve);
+    child.kill();
+    setTimeout(() => { if (child.exitCode === null) child.kill('SIGKILL'); }, 2000).unref();
+  });
+}
+
 async function startControlPlane() {
   const root = engineRoot();
+  await startMcpHttp();
   const { ControlPlane } = await import(pathToFileURL(path.join(root, 'src', 'control-plane.js')).href);
   const { defaultSocketPath } = await import(pathToFileURL(path.join(root, 'src', 'approval.js')).href);
 
@@ -228,6 +268,7 @@ async function startControlPlane() {
     // tree; the control plane resolves it relative to its own file, so nothing
     // extra is needed here.
     agents: ownInstallation(),
+    mcpHttpUrl,
     // Only a packaged build has a feed and a version to compare; a checkout run
     // from source has nothing to update.
     appUpdates: app.isPackaged ? appUpdates : null,
@@ -245,6 +286,19 @@ async function startControlPlane() {
 function titleBarOverlay() {
   const dark = nativeTheme.shouldUseDarkColors;
   return { color: dark ? '#121211' : '#fafaf7', symbolColor: dark ? '#edebe6' : '#1a1917', height: 48 };
+}
+
+let quitState = 'running';
+
+function showMainWindow() {
+  if (quitState !== 'running') return;
+  if (mainWindow) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  } else if (plane) {
+    createWindow(plane.url);
+  }
 }
 
 function createWindow(url) {
@@ -278,6 +332,18 @@ function createWindow(url) {
       sandbox: true,
     },
   });
+
+  if (process.platform === 'win32') {
+    const window = mainWindow;
+    window.on('close', event => {
+      if (!tray || quitState !== 'running') return;
+      event.preventDefault();
+      window.hide();
+    });
+    window.on('minimize', () => {
+      if (tray && quitState === 'running') window.hide();
+    });
+  }
 
   // Granted rather than prompted: an approval request that goes unseen is the
   // one failure this whole feature exists to prevent, and a permission dialog
@@ -627,29 +693,22 @@ function updateMenuItems() {
 }
 
 function createTray() {
-  const iconPath = path.join(__dirname, 'resources', 'trayTemplate.png');
+  const windows = process.platform === 'win32';
+  const iconPath = path.join(__dirname, 'resources', windows ? 'icon.png' : 'trayTemplate.png');
   const icon = nativeImage.createFromPath(iconPath);
   if (icon.isEmpty()) {
-    // A missing icon throws inside `new Tray` on macOS and would take the whole
-    // app down over a packaging mistake — which is exactly what happened: the
-    // first packaged build had no trayTemplate.png, because `resources` is
-    // buildResources and electron-builder leaves that out of the asar.
-    console.error(`No menu-bar icon at ${iconPath}; continuing without it.`);
+    console.error(`No tray icon at ${iconPath}; continuing without it.`);
     return;
   }
-  // macOS repaints template images for the current bar; without this the glyph
-  // is a black square on a dark menu bar.
-  icon.setTemplateImage(true);
-  tray = new Tray(icon);
-  tray.setToolTip('SSH Manager');
-  // Clicking the icon itself opens the menu on macOS; elsewhere it is expected
-  // to raise the window, and the menu is on right-click.
-  if (process.platform !== 'darwin') {
-    tray.on('click', () => {
-      if (mainWindow) mainWindow.show();
-      else if (plane) createWindow(plane.url);
-    });
+  if (process.platform === 'darwin') icon.setTemplateImage(true);
+  try {
+    tray = new Tray(windows ? icon.resize({ width: 32, height: 32 }) : icon);
+  } catch (error) {
+    console.error('Could not create the tray icon:', error.message);
+    return;
   }
+  tray.setToolTip('SSH Manager');
+  if (process.platform !== 'darwin') tray.on('click', showMainWindow);
   refreshTray();
   // Two seconds: fast enough that a blocked agent is visible almost at once,
   // slow enough to be free. It reads four in-memory collections.
@@ -708,15 +767,7 @@ const soleCopy = smokeTest || previewHome || app.requestSingleInstanceLock();
 if (!soleCopy) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.show();
-      mainWindow.focus();
-    } else if (plane) {
-      createWindow(plane.url);
-    }
-  });
+  app.on('second-instance', showMainWindow);
 }
 
 app.whenReady().then(async () => {
@@ -725,7 +776,12 @@ app.whenReady().then(async () => {
     const { url } = await startControlPlane();
     if (smokeTest) {
       const { runSmokeTest } = await import('./smoke-test.mjs');
-      await runSmokeTest({ app, BrowserWindow, Menu, url, root: engineRoot(), localShellProvider });
+      const openTrayWindow = process.platform === 'win32' ? () => {
+        createWindow(url);
+        createTray();
+        return { window: mainWindow, tray };
+      } : null;
+      await runSmokeTest({ app, BrowserWindow, Menu, url, root: engineRoot(), localShellProvider, openTrayWindow });
       app.quit();
       return;
     }
@@ -741,6 +797,7 @@ app.whenReady().then(async () => {
       app.exit(1);
       return;
     }
+    await stopMcpHttp();
     // A failure here means no interface at all, so it is a dialog rather than a
     // line in a log nobody is reading — most often an over-long socket path or
     // another copy already running.
@@ -766,33 +823,21 @@ app.whenReady().then(async () => {
   });
 });
 
-// On macOS, closing the window leaves the app in the menu bar. Everywhere else
-// it quits.
-//
-// This used to quit on every platform, and the reason was sound at the time:
-// leaving the control plane running with no window means a process holding SSH
-// connections that nobody can see — and worse, holding the approval socket, so
-// agents block on an interface that is not on screen.
-//
-// The tray is exactly the thing that was missing. It shows the connections, it
-// shows what is waiting, and it carries a Quit. The invisible-process objection
-// no longer applies, and quitting a menu-bar app because its window closed is
-// not what a macOS user expects.
+// A Windows window hidden to the tray never closes. If the tray could not be
+// created, the last window really closes and the app must not run invisibly.
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit();
+  if (process.platform !== 'darwin' && quitState === 'running') app.quit();
 });
 
 app.on('before-quit', async event => {
-  if (tray) { tray.destroy(); tray = null; }
-  if (!plane) return;
+  if (quitState === 'stopped') return;
   event.preventDefault();
+  if (quitState === 'stopping') return;
+  quitState = 'stopping';
+  if (tray) { tray.destroy(); tray = null; }
   const closing = plane;
   plane = null;
-  try {
-    await closing.stop();
-  } catch {
-    // Shutting down is best effort; failing to release a socket must not stop
-    // the app from exiting.
-  }
+  await Promise.allSettled([closing?.stop(), stopMcpHttp()]);
+  quitState = 'stopped';
   app.quit();
 });

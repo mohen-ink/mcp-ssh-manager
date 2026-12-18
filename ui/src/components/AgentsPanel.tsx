@@ -16,13 +16,14 @@ import { tr, useLocale } from '@/lib/i18n';
 
 type Status = Awaited<ReturnType<typeof agents.status>>;
 
-const ENGINE_NAMES: Record<AgentEngine['kind'], string> = { app: 'the desktop app', npm: 'npm' };
+const engineLabel = (kind: AgentEngine['kind']) => kind === 'app' ? tr('the desktop app') : kind === 'npm' ? 'npm' : 'HTTP (local)';
 
 function describe(client: AgentClient) {
   if (!client.installed) return tr("Not found on this machine");
   const version = client.version ? ` ${client.version}` : '';
   if (client.engine === 'app') return tr("Runs the desktop app's engine{{v0}}", { v0: version });
   if (client.engine === 'npm') return tr("Runs the npm engine{{v0}}", { v0: version });
+  if (client.engine === 'http') return 'Connects to the local HTTP service';
   if (client.engine === 'other') return 'Runs another ssh-manager (a checkout or a custom command)';
   return 'No ssh-manager entry yet';
 }
@@ -65,7 +66,7 @@ export function AgentsPanel() {
     try {
       const { client: updated } = await agents.use(client.id, kind);
       setStatus(current => current && { ...current, clients: current.clients.map(item => (item.id === updated.id ? updated : item)) });
-      setDone({ id: client.id, message: tr("{{v0}} now uses {{v1}}. {{v2}}", { v0: client.name, v1: tr(ENGINE_NAMES[kind]), v2: restartHint(client) }) });
+      setDone({ id: client.id, message: tr("{{v0}} now uses {{v1}}. {{v2}}", { v0: client.name, v1: engineLabel(kind), v2: restartHint(client) }) });
     } catch (cause) {
       setError(`${client.name}: ${(cause as Error).message}`);
     } finally {
@@ -73,26 +74,27 @@ export function AgentsPanel() {
     }
   };
 
-  const engines = [status.engines.app, status.engines.npm] as const;
+  const engines = [status.engines.app, status.engines.npm, status.engines.http] as const;
+  const engineKinds = ['app', 'npm', 'http'] as const;
 
   return (
     <div className="max-w-3xl space-y-4">
       <div className="rounded-lg border border-border bg-card p-4">
         <h2 className="flex items-center gap-2 text-sm font-medium">
           <Bot aria-hidden="true" className="h-4 w-4 text-primary" />{tr("Which ssh-manager your AI tools start")}</h2>
-        <p className="mt-1 text-sm leading-relaxed text-muted-foreground">{tr("An AI tool starts ssh-manager itself, from the command in its settings. It can be the one installed with npm or the one inside the desktop app — the same engine either way; the app's needs no Node. Changing it rewrites that one entry and nothing else.")}</p>
+        <p className="mt-1 text-sm leading-relaxed text-muted-foreground">{tr("Choose the desktop app's local HTTP service, npm, or the app engine started by the AI tool. Changing it rewrites that one entry and nothing else.")}</p>
         <dl className="mt-3 grid gap-2 text-xs sm:grid-cols-2">
-          {(['app', 'npm'] as const).map((kind, index) => {
+          {engineKinds.map((kind, index) => {
             const engine = engines[index];
             return (
               <div key={kind} className="rounded-md border border-border-subtle px-3 py-2">
-                <dt className="font-medium">{kind === 'app' ? tr("Desktop app") : 'npm'}</dt>
+                <dt className="font-medium">{kind === 'app' ? tr("Desktop app") : kind === 'npm' ? 'npm' : 'HTTP (local)'}</dt>
                 <dd className="mt-0.5 text-muted-foreground">
                   {engine
                     ? `${engine.version ?? tr("unknown version")}`
                     : kind === 'app' ? tr("Not installed here") : tr("Not installed with npm")}
                 </dd>
-                {engine && <dd className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground" title={engine.args[0]}>{engine.args[0]}</dd>}
+                {engine && <dd className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground" title={engine.url ?? engine.args?.[0]}>{engine.url ?? engine.args?.[0]}</dd>}
               </div>
             );
           })}
@@ -112,8 +114,8 @@ export function AgentsPanel() {
                   <p className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground" title={client.configPath}>{client.configPath}</p>
                 )}
               </div>
-              {client.installed && (['app', 'npm'] as const).map(kind => {
-                const available = kind === 'app' ? status.engines.app : status.engines.npm;
+              {client.installed && engineKinds.map(kind => {
+                const available = kind === 'app' ? status.engines.app : kind === 'npm' ? status.engines.npm : status.engines.http;
                 if (!available) return null;
                 const current = client.engine === kind;
                 const busy = pending === `${client.id}:${kind}`;
@@ -123,11 +125,11 @@ export function AgentsPanel() {
                     size="sm"
                     variant={current ? 'secondary' : 'outline'}
                     disabled={current || pending !== null}
-                    aria-label={tr("{{v0}}: use {{v1}}", { v0: client.name, v1: tr(ENGINE_NAMES[kind]) })}
+                    aria-label={tr("{{v0}}: use {{v1}}", { v0: client.name, v1: engineLabel(kind) })}
                     onClick={() => void use(client, kind)}
                   >
                     {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                    {current ? tr("Using {{v0}}", { v0: kind === 'app' ? tr("the app") : 'npm' }) : tr("Use {{v0}}", { v0: kind === 'app' ? tr("the app") : 'npm' })}
+                    {current ? tr("Using {{v0}}", { v0: engineLabel(kind) }) : tr("Use {{v0}}", { v0: engineLabel(kind) })}
                   </Button>
                 );
               })}

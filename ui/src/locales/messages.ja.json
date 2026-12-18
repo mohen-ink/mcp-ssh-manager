@@ -3,6 +3,7 @@
   "Not found on this machine": "このPCには見つかりません",
   "Start a new Claude Code session for it to take effect.": "反映するには、Claude Codeの新しいセッションを開始してください。",
   "Which ssh-manager your AI tools start": "AIツールが起動するssh-manager",
+  "Choose the desktop app's local HTTP service, npm, or the app engine started by the AI tool. Changing it rewrites that one entry and nothing else.": "デスクトップアプリのローカルHTTPサービス、npm、またはAIツールが起動するアプリ内エンジンを選択します。変更されるのは該当する設定項目だけです。",
   "An AI tool starts ssh-manager itself, from the command in its settings. It can be the one installed with npm or the one inside the desktop app — the same engine either way; the app's needs no Node. Changing it rewrites that one entry and nothing else.": "AIツールは設定内のコマンドからssh-managerを起動します。npmでインストールしたものとデスクトップアプリ内のものを選べます。どちらも同じエンジンで、アプリ内のエンジンにはNodeは不要です。変更すると、その設定項目だけが書き換わります。",
   "Desktop app": "デスクトップアプリ",
   "unknown version": "バージョン不明",

@@ -306,11 +306,12 @@ export class ControlPlane {
    *   AI tools' configuration files and commands (tests)
    * @param {AppUpdates|null} [options.appUpdates] - The application's own updates; only the
    *   desktop application sets it
+   * @param {string|null} [options.mcpHttpUrl] - The application's local MCP endpoint
    */
   constructor({
     socketPath, port = 0, auditPaths = [], vaultPath = defaultVaultPath(),
     offerDesktop = false, desktop = {}, handoverMs = HANDOVER_MS, onHandover = null, agents = {},
-    appUpdates = null,
+    appUpdates = null, mcpHttpUrl = null,
   }) {
     this.socketPath = socketPath;
     this.port = port;
@@ -333,7 +334,7 @@ export class ControlPlane {
     this.handoverMs = handoverMs;
     this.onHandover = onHandover;
     /** Where the AI tools' configurations are read and written (tests point it elsewhere). */
-    this.agentContext = agentContext(agents);
+    this.agentContext = agentContext({ ...agents, httpUrl: mcpHttpUrl });
     /** The application's updates, or null: then /api/app-update is a 404 like any unknown path. */
     this.appUpdates = appUpdates;
     this.stopAppUpdates = appUpdates
@@ -2354,16 +2355,16 @@ export class ControlPlane {
   }
 
   /**
-   * Point one tool at the npm engine or the application's. Only ever on a
-   * request: nothing in a tool's configuration changes by itself.
+   * Point one tool at an available engine. Nothing in a tool's configuration
+   * changes without a request.
    *
-   * @param {{client?: unknown, engine?: unknown}} payload - `{client, engine: 'app'|'npm'}`
+   * @param {{client?: unknown, engine?: unknown}} payload - `{client, engine: 'app'|'npm'|'http'}`
    * @param {import('http').ServerResponse} res - Response
    */
   async #useAgentEngine(payload, res) {
     const engine = payload?.engine;
-    if (typeof payload?.client !== 'string' || (engine !== 'app' && engine !== 'npm')) {
-      return this.#json(res, 400, { error: 'Expected { client, engine: "app" | "npm" }' });
+    if (typeof payload?.client !== 'string' || (engine !== 'app' && engine !== 'npm' && engine !== 'http')) {
+      return this.#json(res, 400, { error: 'Expected { client, engine: "app" | "npm" | "http" }' });
     }
     try {
       const client = await useEngine(payload.client, engine, this.agentContext);

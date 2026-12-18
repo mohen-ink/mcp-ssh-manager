@@ -761,9 +761,10 @@ export const desktop = {
 
 /** An ssh-manager an AI tool can be pointed at. */
 export interface AgentEngine {
-  kind: 'app' | 'npm';
-  command: string;
-  args: string[];
+  kind: 'app' | 'npm' | 'http';
+  command?: string;
+  args?: string[];
+  url?: string;
   version: string | null;
 }
 
@@ -774,12 +775,12 @@ export interface AgentClient {
   installed: boolean;
   configPath: string;
   /** `other` is a checkout or a custom command; null, no entry at all. */
-  engine: 'app' | 'npm' | 'other' | null;
+  engine: 'app' | 'npm' | 'http' | 'other' | null;
   version: string | null;
 }
 
 export const agents = {
-  status: () => get<{ engines: { app: AgentEngine | null; npm: AgentEngine | null }; clients: AgentClient[] }>('/api/agents'),
+  status: () => get<{ engines: { app: AgentEngine | null; npm: AgentEngine | null; http?: AgentEngine }; clients: AgentClient[] }>('/api/agents'),
   use: (client: AgentClient['id'], engine: AgentEngine['kind']) =>
     post<{ client: AgentClient }>('/api/agents/use', { client, engine }),
 };

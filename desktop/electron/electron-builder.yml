@@ -117,6 +117,7 @@ dmg:
 
 win:
   files:
+    - resources/icon.png
     - '!node_modules/node-pty/prebuilds/darwin-*/**'
   target:
     - target: nsis

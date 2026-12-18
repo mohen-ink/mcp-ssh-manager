@@ -5,6 +5,7 @@ import { nativeLanguages, nativeText } from './locale.mjs';
 import { applicationMenuTemplate } from './native-menu.mjs';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
@@ -125,7 +126,7 @@ export async function verifyEngineAnswers(engine, { timeoutMs = 30000, stage = (
   }
 }
 
-export async function runSmokeTest({ app, BrowserWindow, Menu, url, root, localShellProvider }) {
+export async function runSmokeTest({ app, BrowserWindow, Menu, url, root, localShellProvider, openTrayWindow }) {
   const stage = createStages();
   stage('control plane started');
   // Every language the application ships, found from its catalogues: the menu is built in each one.
@@ -169,6 +170,65 @@ export async function runSmokeTest({ app, BrowserWindow, Menu, url, root, localS
     assert.deepEqual(agents.engines.app.env, own.env);
     assert.equal(agents.engines.app.version, app.getVersion());
     await verifyEngineAnswers(own, { stage });
+  }
+  assert.equal(agents.engines.http?.kind, 'http', 'the app offers its HTTP MCP endpoint');
+  const mcpUrl = new URL(agents.engines.http.url);
+  assert.equal(mcpUrl.origin, `http://127.0.0.1:${mcpUrl.port}`);
+  assert.equal(mcpUrl.pathname, '/mcp');
+  const require = createRequire(path.join(root, 'package.json'));
+  const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
+  const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js');
+  const clients = [];
+  const connect = async () => {
+    const transport = new StreamableHTTPClientTransport(mcpUrl);
+    const client = new Client({ name: 'release-smoke', version: '1' });
+    clients.push(client);
+    await client.connect(transport, { timeout: 10000 });
+    assert.ok(transport.sessionId, 'the HTTP session has its own ID');
+    return { client, transport };
+  };
+  const checkTools = async ({ client }) => {
+    const { tools } = await client.listTools({}, { timeout: 10000 });
+    assert.ok(tools.some(tool => tool.name === 'ssh_execute'), 'the HTTP engine lists its tools');
+    return tools.length;
+  };
+  try {
+    const [first, second] = await Promise.all([connect(), connect()]);
+    assert.notEqual(first.transport.sessionId, second.transport.sessionId);
+    const [count] = await Promise.all([checkTools(first), checkTools(second)]);
+    const closedId = first.transport.sessionId;
+    await first.transport.terminateSession();
+    await first.client.close();
+    const reconnected = await connect();
+    assert.notEqual(reconnected.transport.sessionId, closedId);
+    await checkTools(reconnected);
+    stage(`independent HTTP sessions and reconnect work (${count} MCP tools)`);
+
+    if (openTrayWindow) {
+      const { once } = await import('node:events');
+      const { window, tray } = openTrayWindow();
+      assert.ok(tray && !tray.isDestroyed(), 'Windows tray icon was created');
+      await once(window, 'ready-to-show', { signal: AbortSignal.timeout(10000) });
+      assert.equal(window.isVisible(), true);
+      window.close();
+      assert.equal(window.isDestroyed(), false, 'close should not destroy the window');
+      assert.equal(window.isVisible(), false, 'close hides the window');
+      await checkTools(second);
+      tray.emit('click');
+      assert.equal(window.isVisible(), true, 'tray click restores a closed window');
+
+      const minimized = once(window, 'minimize', { signal: AbortSignal.timeout(10000) });
+      window.minimize();
+      await minimized;
+      assert.equal(window.isVisible(), false, 'minimize hides the window');
+      await checkTools(reconnected);
+      tray.emit('click');
+      assert.equal(window.isVisible(), true, 'tray click restores a minimized window');
+      assert.equal(window.isMinimized(), false);
+      stage('Windows tray hides and restores the window; MCP HTTP stays reachable');
+    }
+  } finally {
+    await Promise.allSettled(clients.map(client => client.close()));
   }
   // The window's own updates (Options → Updates, the mark on the rail): the
   // packaged application hands the control plane its updater, which reports the

@@ -3,6 +3,7 @@
   "Not found on this machine": "Introuvable sur cette machine",
   "Start a new Claude Code session for it to take effect.": "Démarrez une nouvelle session Claude Code pour que ce changement prenne effet.",
   "Which ssh-manager your AI tools start": "Le ssh-manager lancé par vos outils d’IA",
+  "Choose the desktop app's local HTTP service, npm, or the app engine started by the AI tool. Changing it rewrites that one entry and nothing else.": "Choisissez le service HTTP local de l’application, npm ou le moteur de l’application lancé par l’outil d’IA. Seule cette entrée sera modifiée.",
   "An AI tool starts ssh-manager itself, from the command in its settings. It can be the one installed with npm or the one inside the desktop app — the same engine either way; the app's needs no Node. Changing it rewrites that one entry and nothing else.": "Un outil d’IA lance lui-même ssh-manager, à partir de la commande de ses réglages. Il peut s’agir de la version installée avec npm ou de celle incluse dans l’application de bureau : c’est le même moteur dans les deux cas ; l’application n’a pas besoin de Node. La modifier ne réécrit que cette entrée, et rien d’autre.",
   "Desktop app": "Application de bureau",
   "unknown version": "version inconnue",

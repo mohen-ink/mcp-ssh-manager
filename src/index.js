@@ -4,6 +4,7 @@
 import './quiet-stderr.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { createMcpHttpService } from './mcp-http.js';
 import { z } from 'zod';
 import SSHManager, { rsyncAgentAnnouncement } from './ssh-manager.js';
 import { connectSSH, connectServer } from './ssh-connection.js';
@@ -677,12 +678,17 @@ function getServerVersion() {
   return '0.0.0-unknown';
 }
 
-// Create MCP server
 const serverVersion = getServerVersion();
-const server = new McpServer({
-  name: 'mcp-ssh-manager',
-  version: serverVersion,
-});
+/** @type {{ name: string, schema: any, handler: (args: any, extra?: any) => any }[]} */
+const registeredTools = [];
+
+function createMcpServer() {
+  const server = new McpServer({ name: 'mcp-ssh-manager', version: serverVersion });
+  for (const { name, schema, handler } of registeredTools) {
+    server.registerTool(name, schema, /** @type {any} */ (handler));
+  }
+  return server;
+}
 
 logger.info('MCP Server initialized', { version: serverVersion });
 
@@ -732,7 +738,7 @@ function registerToolConditional(toolName, schema, handler) {
       });
     };
     // The runtime zod schema validates args before this shared guard runs.
-    server.registerTool(toolName, schema, /** @type {any} */ (guarded));
+    registeredTools.push({ name: toolName, schema, handler: guarded });
     logger.debug(`Registered tool: ${toolName}`);
   } else {
     logger.debug(`Skipped disabled tool: ${toolName}`);
@@ -5151,10 +5157,13 @@ registerToolConditional(
 // for SIGTERM and stdin EOF as well, and make shutdown idempotent so overlapping
 // signals can't double-dispose.
 let isShuttingDown = false;
-function shutdown(reason) {
+/** @type {ReturnType<typeof createMcpHttpService>|null} */
+let mcpHttp = null;
+async function shutdown(reason) {
   if (isShuttingDown) return;
   isShuttingDown = true;
   console.error(`\n🔌 Closing SSH connections (${reason})...`);
+  await mcpHttp?.close().catch(() => {});
   for (const [name, ssh] of connections) {
     try {
       ssh.dispose();
@@ -5174,17 +5183,31 @@ function shutdown(reason) {
 process.on('SIGINT', () => shutdown('SIGINT'));
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 process.on('SIGHUP', () => shutdown('SIGHUP'));
-// When launched as a stdio MCP server the host closes our stdin to signal
-// teardown; treat that EOF as a shutdown request. 'end' fires when the readable
-// side is fully consumed; 'close' covers the fd being torn down without a clean
-// 'end'. The idempotent guard above makes the overlap harmless.
-process.stdin.on('end', () => shutdown('stdin ended'));
-process.stdin.on('close', () => shutdown('stdin closed'));
+// A stdio host closes stdin to signal teardown. In HTTP mode stdin is unused.
+if (process.env.SSH_MANAGER_TRANSPORT !== 'http') {
+  process.stdin.on('end', () => shutdown('stdin ended'));
+  process.stdin.on('close', () => shutdown('stdin closed'));
+}
 
 // Start the server
 async function main() {
-  const transport = new StdioServerTransport();
-  await server.connect(transport);
+  if (process.env.SSH_MANAGER_TRANSPORT === 'http') {
+    const port = Number(process.env.SSH_MANAGER_HTTP_PORT || 0);
+    if (!Number.isInteger(port) || port < 0 || port > 65535) {
+      throw new Error('HTTP transport requires a valid port');
+    }
+    mcpHttp = createMcpHttpService(createMcpServer);
+    const { server } = mcpHttp;
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(port, '127.0.0.1', () => resolve(undefined));
+    });
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('MCP HTTP service did not bind to a TCP port');
+    console.log(`SSH_MANAGER_HTTP_READY http://127.0.0.1:${address.port}/mcp`);
+  } else {
+    await createMcpServer().connect(new StdioServerTransport());
+  }
 
   const servers = await loadServerConfig();
   const serverList = Object.keys(servers);
