@@ -16,22 +16,27 @@
 // it; its other settings (environment variables such as SSH_CONFIG_PATH) are
 // kept when the engine changes.
 //
-// Three tools, three configuration files:
+// Four tools, four configuration files:
 //
-//   Claude Code     ~/.claude.json, user scope — through the `claude` command
-//                   when it is installed, because Claude Code rewrites that
-//                   file itself and an edit beside it can be lost
-//   Claude Desktop  claude_desktop_config.json — refused while it runs: it
-//                   writes its configuration back on quit and would undo ours
-//   Codex           ~/.codex/config.toml — the one table replaced in place, the
-//                   rest of the file (comments included) left as it is
+//   Claude Code         ~/.claude.json, user scope — through the `claude`
+//                       command when it is installed, because Claude Code
+//                       rewrites that file itself and an edit beside it can be
+//                       lost
+//   Claude Desktop      claude_desktop_config.json — refused while it runs: it
+//                       writes its configuration back on quit and would undo
+//                       ours
+//   Codex               ~/.codex/config.toml — the one table replaced in place,
+//                       the rest of the file (comments included) left as it is
+//   Google Antigravity  ~/.gemini/config/mcp_config.json (macOS/Windows/Linux,
+//                       with legacy ~/.gemini/antigravity/mcp_config.json
+//                       fallback) — standard JSON `mcpServers` map
 
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { spawn } from 'child_process';
 import TOML from '@iarna/toml';
-import { desktopStatus } from './desktop-install.js';
+import { desktopStatus, engineVersion } from './desktop-install.js';
 
 /** The name every tool knows the engine by. */
 const ENTRY_NAME = 'ssh-manager';
@@ -51,7 +56,7 @@ const RUN_AS_NODE = 'ELECTRON_RUN_AS_NODE';
 
 /**
  * @typedef {Object} ClientState
- * @property {'claude-code'|'claude-desktop'|'codex'} id
+ * @property {'claude-code'|'claude-desktop'|'codex'|'antigravity'} id
  * @property {string} name
  * @property {boolean} installed - The tool seems to be on this machine
  * @property {string} configPath
@@ -64,9 +69,11 @@ const RUN_AS_NODE = 'ELECTRON_RUN_AS_NODE';
  * @property {string} platform
  * @property {NodeJS.ProcessEnv} env
  * @property {string} home
+ * @property {string|null} [applicationsDir] - System Applications folder on macOS (tests point it elsewhere or null)
  * @property {(command: string, args: string[]) => Promise<{code: number, stdout: string, stderr: string}>} run
  * @property {() => import('./desktop-install.js').DesktopStatus} desktop
  * @property {string|null} httpUrl
+ * @property {string|null} [httpVersion]
  * @property {(name: string) => Promise<string|null>} which - Resolves a command through the user's login shell
  */
 
@@ -152,7 +159,9 @@ async function whichInLoginShell(name, { platform, env, run }) {
 }
 
 /**
- * The engine inside the installed desktop application, run by its own runtime.
+ * The engine inside the installed desktop application. Supports both the Tauri
+ * layout (bundled Node binary under `runtime/bin/node(.exe)` + `runtime/engine`)
+ * and the Electron layout (`ELECTRON_RUN_AS_NODE=1` + `resources/engine`).
  * @param {Context} context
  * @returns {Engine|null}
  */
@@ -164,19 +173,44 @@ export function appEngine(context) {
   if (status.path.startsWith('/Volumes/') || status.path.includes('/AppTranslocation/')) return null;
   let command;
   let resources;
+  /** @type {string[]} */
+  const runtimeDirs = [];
   if (context.platform === 'darwin') {
     command = path.join(status.path, 'Contents', 'MacOS', 'SSH Manager');
     resources = path.join(status.path, 'Contents', 'Resources');
+    runtimeDirs.push(path.join(resources, 'runtime'));
   } else if (context.platform === 'win32') {
     command = status.path;
-    resources = path.join(path.dirname(status.path), 'resources');
+    const base = path.dirname(status.path);
+    resources = path.join(base, 'resources');
+    runtimeDirs.push(path.join(base, 'runtime'), path.join(resources, 'runtime'));
   } else {
     // The .deb puts a link on the PATH; the application lives where it points.
     // An AppImage mounts itself somewhere new on every start, so nothing could
     // point inside it for long: no engine is offered from one.
     if (status.path.endsWith('.AppImage')) return null;
     try { command = fs.realpathSync(status.path); } catch { return null; }
-    resources = path.join(path.dirname(command), 'resources');
+    const base = path.dirname(command);
+    resources = path.join(base, 'resources');
+    runtimeDirs.push(
+      path.join(base, 'runtime'),
+      path.join(resources, 'runtime'),
+      path.join('/usr/lib/SSH Manager', 'runtime'),
+    );
+  }
+  const nodeName = context.platform === 'win32' ? 'node.exe' : 'node';
+  for (const runtime of runtimeDirs) {
+    const nodeBin = path.join(runtime, 'bin', nodeName);
+    const tauriEntry = path.join(runtime, 'engine', 'src', 'index.js');
+    if (fs.existsSync(nodeBin) && fs.existsSync(tauriEntry)) {
+      return {
+        kind: 'app',
+        command: nodeBin,
+        args: [tauriEntry],
+        env: {},
+        version: versionAt(path.join(runtime, 'engine', 'package.json')) || status.version,
+      };
+    }
   }
   const entry = path.join(resources, 'engine', 'src', 'index.js');
   if (!fs.existsSync(entry)) return null;
@@ -217,17 +251,21 @@ async function npmEngine(context) {
 
 /**
  * Which engine an existing entry runs.
- * @param {{command?: string, args?: string[], env?: Record<string, string>, url?: string}|null|undefined} entry
+ * @param {{command?: string, args?: string[], env?: Record<string, string>, url?: string, serverUrl?: string}|null|undefined} entry
  * @returns {{engine: ClientState['engine'], version: string|null}}
  */
 export function describeEntry(entry) {
   if (!entry || typeof entry !== 'object') return { engine: null, version: null };
-  if (typeof entry.url === 'string') return { engine: 'http', version: null };
+  if (typeof entry.url === 'string' || typeof entry.serverUrl === 'string') return { engine: 'http', version: null };
   const parts = [entry.command, ...(Array.isArray(entry.args) ? entry.args : [])].filter(Boolean).map(String);
   const script = parts.find(part => /[\\/]src[\\/]index\.js$/.test(part));
   const root = script ? path.dirname(path.dirname(script)) : null;
   const version = root ? versionAt(path.join(root, 'package.json')) : null;
-  if (entry.env?.[RUN_AS_NODE] === '1' && parts.some(part => /[\\/](resources|Resources)[\\/]engine[\\/]/.test(part))) {
+  const isElectronApp = entry.env?.[RUN_AS_NODE] === '1'
+    && parts.some(part => /[\\/](resources|Resources)[\\/]engine[\\/]/.test(part));
+  const isTauriApp = parts.some(part => /[\\/]runtime[\\/]engine[\\/]/.test(part))
+    && parts.some(part => /[\\/]runtime[\\/]bin[\\/]node(?:\.exe)?$/i.test(part));
+  if (isElectronApp || isTauriApp) {
     return { engine: 'app', version };
   }
   if (parts.some(part => /mcp-ssh-manager/.test(part))) return { engine: 'npm', version };
@@ -424,7 +462,110 @@ const codex = {
   },
 };
 
-const CLIENTS = [claudeCode, claudeDesktop, codex];
+// --- Google Antigravity -----------------------------------------------------
+
+/** Optional Antigravity server fields kept intact across engine switches. */
+const ANTIGRAVITY_SHARED_FIELDS = ['disabled', 'enabledTools', 'disabledTools', 'tools', 'timeoutSeconds'];
+
+/**
+ * Candidate directories proving Google Antigravity (App, IDE, CLI or IDE
+ * extension) is installed on this machine, across macOS, Windows and Linux.
+ * @param {Context} context
+ * @returns {string[]}
+ */
+function antigravityLocations(context) {
+  const locations = [
+    path.join(context.home, '.gemini', 'antigravity'),
+    path.join(context.home, '.gemini', 'antigravity-cli'),
+  ];
+  if (context.platform === 'darwin') {
+    locations.push(
+      path.join(context.home, 'Library', 'Application Support', 'antigravity'),
+      path.join(context.home, 'Library', 'Application Support', 'Antigravity'),
+      path.join(context.home, 'Applications', 'Antigravity.app'),
+    );
+    const appsDir = context.applicationsDir !== undefined
+      ? context.applicationsDir
+      : (context.home === os.homedir() ? '/Applications' : null);
+    if (appsDir) locations.push(path.join(appsDir, 'Antigravity.app'));
+  } else if (context.platform === 'win32') {
+    const appData = context.env.APPDATA || path.join(context.home, 'AppData', 'Roaming');
+    const localAppData = context.env.LOCALAPPDATA || path.join(context.home, 'AppData', 'Local');
+    locations.push(
+      path.join(appData, 'Antigravity'),
+      path.join(appData, 'antigravity'),
+      path.join(localAppData, 'Programs', 'Antigravity'),
+      path.join(localAppData, 'Programs', 'antigravity'),
+      path.join(localAppData, 'Antigravity'),
+      path.join(localAppData, 'antigravity'),
+    );
+  } else {
+    const xdgConfig = context.env.XDG_CONFIG_HOME || path.join(context.home, '.config');
+    locations.push(
+      path.join(xdgConfig, 'Antigravity'),
+      path.join(xdgConfig, 'antigravity'),
+    );
+  }
+  return locations;
+}
+
+const antigravity = {
+  id: /** @type {const} */ ('antigravity'),
+  name: 'Google Antigravity',
+  /**
+   * Global MCP config shared by Antigravity App, Antigravity CLI (`agy`),
+   * Antigravity IDE and official IDE extensions on macOS, Windows and Linux:
+   * `~/.gemini/config/mcp_config.json`. Falls back to the legacy 1.x IDE path
+   * `~/.gemini/antigravity/mcp_config.json` only when that file exists and
+   * `~/.gemini/config` has not been created yet.
+   * @param {Context} context
+   */
+  configPath(context) {
+    const configDir = path.join(context.home, '.gemini', 'config');
+    const primary = path.join(configDir, 'mcp_config.json');
+    if (fs.existsSync(primary)) return primary;
+    const legacy = path.join(context.home, '.gemini', 'antigravity', 'mcp_config.json');
+    if (!fs.existsSync(configDir) && fs.existsSync(legacy)) return legacy;
+    return primary;
+  },
+  /** @param {Context} context */
+  read(context) {
+    const text = readText(this.configPath(context));
+    if (text === null) {
+      return { exists: antigravityLocations(context).some(dir => fs.existsSync(dir)), entry: null };
+    }
+    try { return { exists: true, entry: JSON.parse(text).mcpServers?.[ENTRY_NAME] ?? null }; } catch { return { exists: true, entry: null }; }
+  },
+  /** @param {Context} context */
+  async installed(context) {
+    return this.read(context).exists
+      || Boolean(await context.which('agy'))
+      || Boolean(await context.which('antigravity'));
+  },
+  /**
+   * @param {Context} context
+   * @param {Engine} engine
+   */
+  async write(context, engine) {
+    const file = this.configPath(context);
+    const config = readJsonConfig(file);
+    const previous = config.mcpServers?.[ENTRY_NAME];
+    /** @type {Record<string, unknown>} */
+    const preserved = {};
+    if (previous && typeof previous === 'object') {
+      for (const key of ANTIGRAVITY_SHARED_FIELDS) {
+        if (Object.hasOwn(previous, key)) preserved[key] = previous[key];
+      }
+    }
+    const nextEntry = engine.kind === 'http'
+      ? { serverUrl: engine.url, ...preserved }
+      : { ...entryFor(engine, previous), ...preserved };
+    config.mcpServers = { ...(config.mcpServers || {}), [ENTRY_NAME]: nextEntry };
+    writeAtomically(file, `${JSON.stringify(config, null, 2)}\n`);
+  },
+};
+
+const CLIENTS = [claudeCode, claudeDesktop, codex, antigravity];
 
 /**
  * @param {Partial<Context>} [overrides] - Stand-ins for the tests
@@ -439,6 +580,7 @@ export function agentContext(overrides = {}) {
     run: runCommand,
     desktop: () => desktopStatus(),
     httpUrl: null,
+    httpVersion: null,
     which: name => whichInLoginShell(name, context),
     ...overrides,
   };
@@ -450,7 +592,12 @@ export function agentContext(overrides = {}) {
  * @returns {Engine|null}
  */
 function httpEngine(context) {
-  return context.httpUrl ? { kind: 'http', url: context.httpUrl, version: null } : null;
+  if (!context.httpUrl) return null;
+  let version = context.httpVersion ?? null;
+  if (!version) {
+    try { version = engineVersion(); } catch { version = null; }
+  }
+  return { kind: 'http', url: context.httpUrl, version };
 }
 
 /**
@@ -464,13 +611,17 @@ export async function agentsStatus(context = agentContext()) {
   const clients = [];
   for (const client of CLIENTS) {
     const { entry } = client.read(context);
-    const { engine, version } = describeEntry(entry);
+    const described = describeEntry(entry);
+    const entryUrl = entry && typeof entry === 'object' ? (entry.url ?? entry.serverUrl ?? null) : null;
+    const version = described.engine === 'http' && http && entryUrl === http.url
+      ? http.version
+      : described.version;
     clients.push({
       id: client.id,
       name: client.name,
       installed: await client.installed(context),
       configPath: client.configPath(context),
-      engine,
+      engine: described.engine,
       version,
     });
   }

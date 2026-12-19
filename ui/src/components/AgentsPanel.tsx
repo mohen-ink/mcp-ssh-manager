@@ -23,9 +23,9 @@ function describe(client: AgentClient) {
   const version = client.version ? ` ${client.version}` : '';
   if (client.engine === 'app') return tr("Runs the desktop app's engine{{v0}}", { v0: version });
   if (client.engine === 'npm') return tr("Runs the npm engine{{v0}}", { v0: version });
-  if (client.engine === 'http') return 'Connects to the local HTTP service';
-  if (client.engine === 'other') return 'Runs another ssh-manager (a checkout or a custom command)';
-  return 'No ssh-manager entry yet';
+  if (client.engine === 'http') return tr("Connects to the local HTTP service{{v0}}", { v0: version });
+  if (client.engine === 'other') return tr("Runs another ssh-manager (a checkout or a custom command)");
+  return tr("No ssh-manager entry yet");
 }
 
 function restartHint(client: AgentClient) {
@@ -92,7 +92,7 @@ export function AgentsPanel() {
                 <dd className="mt-0.5 text-muted-foreground">
                   {engine
                     ? `${engine.version ?? tr("unknown version")}`
-                    : kind === 'app' ? tr("Not installed here") : tr("Not installed with npm")}
+                    : kind === 'app' ? tr("Not installed here") : kind === 'npm' ? tr("Not installed with npm") : tr("Not running")}
                 </dd>
                 {engine && <dd className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground" title={engine.url ?? engine.args?.[0]}>{engine.url ?? engine.args?.[0]}</dd>}
               </div>

@@ -783,7 +783,7 @@ export interface AgentEngine {
 
 /** One AI tool and what its ssh-manager entry starts. */
 export interface AgentClient {
-  id: 'claude-code' | 'claude-desktop' | 'codex';
+  id: 'claude-code' | 'claude-desktop' | 'codex' | 'antigravity';
   name: string;
   installed: boolean;
   configPath: string;

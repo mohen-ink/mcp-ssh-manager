@@ -228,16 +228,22 @@ function findOnPath(name, env, platform) {
 
 /**
  * The engine copy inside an installed application carries the same version as
- * the application: they are built and released together.
- * @param {string} resourcesDir - The application's `resources` directory
+ * the application: they are built and released together. Supports both Electron
+ * (`resources/engine`) and Tauri (`runtime/engine`) layouts.
+ * @param {string} baseDir - The application's `resources` or install directory
  * @returns {string|null}
  */
-function bundledEngineVersion(resourcesDir) {
-  try {
-    return JSON.parse(fs.readFileSync(path.join(resourcesDir, 'engine', 'package.json'), 'utf8')).version || null;
-  } catch {
-    return null;
+function bundledEngineVersion(baseDir) {
+  for (const relative of [
+    path.join('engine', 'package.json'),
+    path.join('runtime', 'engine', 'package.json'),
+  ]) {
+    try {
+      const version = JSON.parse(fs.readFileSync(path.join(baseDir, relative), 'utf8')).version;
+      if (version) return version;
+    } catch { /* try next layout */ }
   }
+  return null;
 }
 
 /**
@@ -296,15 +302,31 @@ function findInstalled(platform, env, applicationsDir) {
   }
   if (platform === 'win32') {
     const base = env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
-    const exe = path.join(base, 'Programs', APP_NAME, `${APP_NAME}.exe`);
-    if (isFile(exe)) return { path: exe, version: bundledEngineVersion(path.join(path.dirname(exe), 'resources')) };
+    for (const candidate of [
+      { exe: path.join(base, APP_NAME, `${LINUX_BINARY}.exe`), versionDir: path.join(base, APP_NAME) },
+      { exe: path.join(base, APP_NAME, `${APP_NAME}.exe`), versionDir: path.join(base, APP_NAME) },
+      { exe: path.join(base, 'Programs', APP_NAME, `${APP_NAME}.exe`), versionDir: path.join(base, 'Programs', APP_NAME, 'resources') },
+    ]) {
+      if (isFile(candidate.exe)) {
+        return {
+          path: candidate.exe,
+          version: bundledEngineVersion(candidate.versionDir) || bundledEngineVersion(path.join(path.dirname(candidate.exe), 'resources')),
+        };
+      }
+    }
   }
   if (platform === 'linux') {
     const binary = findOnPath(LINUX_BINARY, env, platform);
     if (binary) {
       let real = binary;
       try { real = fs.realpathSync(binary); } catch { /* keep the link */ }
-      return { path: binary, version: bundledEngineVersion(path.join(path.dirname(real), 'resources')) };
+      const dir = path.dirname(real);
+      return {
+        path: binary,
+        version: bundledEngineVersion(dir)
+          || bundledEngineVersion(path.join(dir, 'resources'))
+          || bundledEngineVersion('/usr/lib/SSH Manager'),
+      };
     }
     // An AppImage is a compressed image: its version cannot be read without mounting it.
     const image = path.join(home, 'Applications', APPIMAGE_NAME);
@@ -383,8 +405,11 @@ function runCommand(command, args, options = {}) {
 export async function desktopRunning({ platform = process.platform, run = runCommand } = {}) {
   try {
     if (platform === 'win32') {
-      const { stdout } = await run('tasklist', ['/FO', 'CSV', '/NH', '/FI', `IMAGENAME eq ${APP_NAME}.exe`]);
-      return stdout.includes(`"${APP_NAME}.exe"`);
+      for (const image of [`${APP_NAME}.exe`, `${LINUX_BINARY}.exe`]) {
+        const { stdout } = await run('tasklist', ['/FO', 'CSV', '/NH', '/FI', `IMAGENAME eq ${image}`]);
+        if (stdout.includes(`"${image}"`)) return true;
+      }
+      return false;
     }
     const { code, stdout } = await run('ps', ['-A', '-o', 'command=']);
     if (code !== 0) return false;

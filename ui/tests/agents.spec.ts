@@ -4,8 +4,8 @@ import path from 'node:path';
 import { test, expect } from './fixtures';
 
 test('Options → AI tools shows what each tool runs and switches it to the app and back', async ({ page, app }) => {
-  // Claude Code on npm's engine, keeping a setting of its own; Codex installed
-  // with no entry; Claude Desktop absent.
+  // Claude Code on npm's engine, keeping a setting of its own; Codex and
+  // Google Antigravity installed with no entry; Claude Desktop absent.
   const claudeJson = path.join(app.home, '.claude.json');
   await fs.writeFile(claudeJson, JSON.stringify({
     numStartups: 3,
@@ -13,6 +13,8 @@ test('Options → AI tools shows what each tool runs and switches it to the app 
   }));
   await fs.mkdir(path.join(app.home, '.codex'));
   await fs.writeFile(path.join(app.home, '.codex', 'config.toml'), 'model = "o4"\n');
+  await fs.mkdir(path.join(app.home, '.gemini', 'config'), { recursive: true });
+  await fs.writeFile(path.join(app.home, '.gemini', 'config', 'mcp_config.json'), JSON.stringify({ mcpServers: {} }));
 
   await page.goto(app.url);
   await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).click();
@@ -23,10 +25,12 @@ test('Options → AI tools shows what each tool runs and switches it to the app 
   const claudeCode = tools.getByRole('listitem').filter({ hasText: 'Claude Code' });
   const codex = tools.getByRole('listitem').filter({ hasText: 'Codex' });
   const claudeDesktop = tools.getByRole('listitem').filter({ hasText: 'Claude Desktop' });
+  const antigravity = tools.getByRole('listitem').filter({ hasText: 'Google Antigravity' });
   await expect(claudeCode).toContainText('Runs the npm engine');
   await expect(codex).toContainText('No ssh-manager entry yet');
   await expect(claudeDesktop).toContainText('Not found on this machine');
   await expect(claudeDesktop.getByRole('button')).toHaveCount(0);
+  await expect(antigravity).toContainText('No ssh-manager entry yet');
   await expect(page.getByText('4.0.0-test').first()).toBeVisible();
 
   await page.getByRole('button', { name: 'Claude Code: use the desktop app' }).click();
@@ -48,4 +52,9 @@ test('Options → AI tools shows what each tool runs and switches it to the app 
   await expect(codex).toContainText("Runs the desktop app's engine");
   const toml = await fs.readFile(path.join(app.home, '.codex', 'config.toml'), 'utf8');
   expect(toml).toMatch(/^model = "o4"\n\n\[mcp_servers\.ssh-manager\]\n/);
+
+  await page.getByRole('button', { name: 'Google Antigravity: use the desktop app' }).click();
+  await expect(antigravity).toContainText("Runs the desktop app's engine 4.0.0-test");
+  const agyWritten = JSON.parse(await fs.readFile(path.join(app.home, '.gemini', 'config', 'mcp_config.json'), 'utf8'));
+  expect(agyWritten.mcpServers['ssh-manager'].env).toEqual({ ELECTRON_RUN_AS_NODE: '1' });
 });

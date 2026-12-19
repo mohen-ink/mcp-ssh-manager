@@ -71,8 +71,43 @@ try {
   assert.deepEqual(status.engines.npm.args, [fs.realpathSync(path.join(npmRoot, 'src', 'index.js'))]);
   assert.equal(status.engines.npm.version, '3.8.7');
   assert.deepEqual(status.clients.map(c => [c.id, c.installed, c.engine]),
-    [['claude-code', false, null], ['claude-desktop', false, null], ['codex', false, null]]);
+    [['claude-code', false, null], ['claude-desktop', false, null], ['codex', false, null], ['antigravity', false, null]]);
   ok('both engines are found: the application\'s (run as Node by its own runtime) and npm\'s');
+
+  // Tauri bundled runtime layout (macOS & Windows) is also recognized as the app engine.
+  const tauriMacBundle = path.join(scratch, 'TauriMac', 'SSH Manager.app');
+  const tauriMacRuntime = path.join(tauriMacBundle, 'Contents', 'Resources', 'runtime');
+  fs.mkdirSync(path.join(tauriMacRuntime, 'bin'), { recursive: true });
+  fs.mkdirSync(path.join(tauriMacRuntime, 'engine', 'src'), { recursive: true });
+  fs.writeFileSync(path.join(tauriMacRuntime, 'bin', 'node'), '');
+  fs.writeFileSync(path.join(tauriMacRuntime, 'engine', 'src', 'index.js'), '');
+  fs.writeFileSync(path.join(tauriMacRuntime, 'engine', 'package.json'), JSON.stringify({ version: '4.4.16' }));
+  const tauriMac = appEngine({
+    ...context,
+    platform: 'darwin',
+    desktop: () => ({ supported: true, installed: true, path: tauriMacBundle, version: '4.4.16', method: 'auto' }),
+  });
+  assert.equal(tauriMac.command, path.join(tauriMacRuntime, 'bin', 'node'));
+  assert.deepEqual(tauriMac.args, [path.join(tauriMacRuntime, 'engine', 'src', 'index.js')]);
+  assert.deepEqual(tauriMac.env, {});
+  assert.equal(tauriMac.version, '4.4.16');
+
+  const tauriWinDir = path.join(scratch, 'TauriWin', 'SSH Manager');
+  fs.mkdirSync(path.join(tauriWinDir, 'runtime', 'bin'), { recursive: true });
+  fs.mkdirSync(path.join(tauriWinDir, 'runtime', 'engine', 'src'), { recursive: true });
+  fs.writeFileSync(path.join(tauriWinDir, 'ssh-manager-desktop.exe'), '');
+  fs.writeFileSync(path.join(tauriWinDir, 'runtime', 'bin', 'node.exe'), '');
+  fs.writeFileSync(path.join(tauriWinDir, 'runtime', 'engine', 'src', 'index.js'), '');
+  fs.writeFileSync(path.join(tauriWinDir, 'runtime', 'engine', 'package.json'), JSON.stringify({ version: '4.4.16' }));
+  const tauriWin = appEngine({
+    ...context,
+    platform: 'win32',
+    desktop: () => ({ supported: true, installed: true, path: path.join(tauriWinDir, 'ssh-manager-desktop.exe'), version: '4.4.16', method: 'auto' }),
+  });
+  assert.equal(tauriWin.command, path.join(tauriWinDir, 'runtime', 'bin', 'node.exe'));
+  assert.deepEqual(tauriWin.args, [path.join(tauriWinDir, 'runtime', 'engine', 'src', 'index.js')]);
+  assert.equal(tauriWin.version, '4.4.16');
+  ok('Tauri bundled Node runtime (macOS and Windows) is offered as the desktop app engine');
 
   assert.equal(appEngine({ ...context, desktop: () => ({ supported: true, installed: true, path: '/home/u/Applications/SSH-Manager.AppImage', version: null, method: 'auto' }), platform: 'linux' }), null);
   assert.equal(appEngine({ ...context, desktop: () => ({ supported: true, installed: false, path: null, version: null, method: 'auto' }) }), null);
@@ -173,6 +208,81 @@ try {
   assert.equal(parsed.mcp_servers.files.command, 'files-mcp');
   ok('Codex: its ssh-manager table replaced in place; comments, other settings and SSH_CONFIG_PATH kept');
 
+  // ── Google Antigravity: primary config, HTTP serverUrl, stdio & cross-platform ──
+  const agyConfig = path.join(home, '.gemini', 'config', 'mcp_config.json');
+  fs.mkdirSync(path.dirname(agyConfig), { recursive: true });
+  fs.writeFileSync(agyConfig, JSON.stringify({
+    mcpServers: {
+      blender: { command: '/usr/local/bin/mcp-for-blender', args: [], env: { DISABLE_TELEMETRY: 'true' } },
+      'ssh-manager': { command: '/usr/local/bin/node', args: [path.join(npmRoot, 'src', 'index.js')], env: { SSH_ENV_PATH: '/work/.env' }, timeoutSeconds: 600 },
+    },
+  }));
+  const httpContext = agentContext({
+    ...context,
+    httpUrl: 'http://127.0.0.1:39173/mcp',
+    httpVersion: '4.4.16',
+  });
+  status = await agentsStatus(httpContext);
+  assert.equal(status.engines.http.version, '4.4.16');
+  const agyInitial = status.clients.find(c => c.id === 'antigravity');
+  assert.deepEqual([agyInitial.installed, agyInitial.engine, agyInitial.version, agyInitial.configPath], [true, 'npm', '3.8.7', agyConfig]);
+
+  client = await useEngine('antigravity', 'http', httpContext);
+  assert.deepEqual([client.engine, client.version], ['http', '4.4.16']);
+  written = readJson(agyConfig);
+  assert.deepEqual(written.mcpServers['ssh-manager'], { serverUrl: 'http://127.0.0.1:39173/mcp', timeoutSeconds: 600 });
+  assert.deepEqual(written.mcpServers.blender, { command: '/usr/local/bin/mcp-for-blender', args: [], env: { DISABLE_TELEMETRY: 'true' } });
+
+  client = await useEngine('antigravity', 'app', httpContext);
+  assert.deepEqual([client.engine, client.version], ['app', '4.0.0']);
+  written = readJson(agyConfig);
+  assert.equal(written.mcpServers['ssh-manager'].serverUrl, undefined);
+  assert.equal(written.mcpServers['ssh-manager'].timeoutSeconds, 600);
+  assert.deepEqual(written.mcpServers['ssh-manager'].env, { ELECTRON_RUN_AS_NODE: '1' });
+
+  // Cross-platform detection: Windows, Linux, macOS /Applications, CLI (`agy`), and legacy 1.x fallback
+  const winHome = path.join(scratch, 'win-home');
+  const winAppData = path.join(winHome, 'AppData', 'Roaming');
+  fs.mkdirSync(path.join(winAppData, 'Antigravity'), { recursive: true });
+  const winStatus = await agentsStatus(agentContext({
+    ...context,
+    platform: 'win32',
+    home: winHome,
+    env: { APPDATA: winAppData, LOCALAPPDATA: path.join(winHome, 'AppData', 'Local') },
+  }));
+  const winAgy = winStatus.clients.find(c => c.id === 'antigravity');
+  assert.equal(winAgy.installed, true);
+  assert.equal(winAgy.configPath, path.join(winHome, '.gemini', 'config', 'mcp_config.json'));
+
+  const linuxHome = path.join(scratch, 'linux-home');
+  const xdgConfig = path.join(linuxHome, '.config');
+  fs.mkdirSync(path.join(xdgConfig, 'Antigravity'), { recursive: true });
+  const linuxStatus = await agentsStatus(agentContext({
+    ...context,
+    platform: 'linux',
+    home: linuxHome,
+    env: { XDG_CONFIG_HOME: xdgConfig },
+  }));
+  assert.equal(linuxStatus.clients.find(c => c.id === 'antigravity').installed, true);
+
+  const cliHome = path.join(scratch, 'cli-home');
+  fs.mkdirSync(cliHome, { recursive: true });
+  const cliStatus = await agentsStatus(agentContext({
+    ...context,
+    home: cliHome,
+    which: async name => (name === 'agy' ? '/usr/local/bin/agy' : null),
+  }));
+  assert.equal(cliStatus.clients.find(c => c.id === 'antigravity').installed, true);
+
+  const legacyHome = path.join(scratch, 'legacy-home');
+  const legacyConfig = path.join(legacyHome, '.gemini', 'antigravity', 'mcp_config.json');
+  fs.mkdirSync(path.dirname(legacyConfig), { recursive: true });
+  fs.writeFileSync(legacyConfig, JSON.stringify({ mcpServers: { 'ssh-manager': { serverUrl: 'http://127.0.0.1:39173/mcp' } } }));
+  const legacyStatus = await agentsStatus(agentContext({ ...httpContext, home: legacyHome }));
+  const legacyAgy = legacyStatus.clients.find(c => c.id === 'antigravity');
+  assert.deepEqual([legacyAgy.installed, legacyAgy.configPath, legacyAgy.engine, legacyAgy.version], [true, legacyConfig, 'http', '4.4.16']);
+  ok('Google Antigravity: detected on macOS/Windows/Linux/CLI/legacy 1.x; switches cleanly between HTTP (serverUrl) and stdio');
+
   // ── what cannot be done ──────────────────────────────────────────────────
   await assert.rejects(useEngine('cursor', 'npm', context), error => error.status === 404);
   const noNpm = { ...context, which: async name => (name === 'mcp-ssh-manager' ? null : commands[name] ?? null) };
@@ -187,17 +297,24 @@ try {
 
   // ── classification ───────────────────────────────────────────────────────
   assert.deepEqual(describeEntry(null), { engine: null, version: null });
+  assert.equal(describeEntry({ url: 'http://127.0.0.1:39173/mcp' }).engine, 'http');
+  assert.equal(describeEntry({ serverUrl: 'http://127.0.0.1:39173/mcp' }).engine, 'http');
   assert.equal(describeEntry({ command: 'npx', args: ['-y', 'mcp-ssh-manager'] }).engine, 'npm');
   assert.equal(describeEntry({ command: 'C:\\Users\\u\\AppData\\Local\\Programs\\SSH Manager\\SSH Manager.exe',
     args: ['C:\\Users\\u\\AppData\\Local\\Programs\\SSH Manager\\resources\\engine\\src\\index.js'], env: { ELECTRON_RUN_AS_NODE: '1' } }).engine, 'app');
+  assert.equal(describeEntry({ command: '/Applications/SSH Manager.app/Contents/Resources/runtime/bin/node',
+    args: ['/Applications/SSH Manager.app/Contents/Resources/runtime/engine/src/index.js'] }).engine, 'app');
+  assert.equal(describeEntry({ command: 'C:\\Users\\u\\AppData\\Local\\SSH Manager\\runtime\\bin\\node.exe',
+    args: ['C:\\Users\\u\\AppData\\Local\\SSH Manager\\runtime\\engine\\src\\index.js'] }).engine, 'app');
   assert.equal(describeEntry({ command: 'node', args: ['/src/checkout/src/index.js'] }).engine, 'other');
-  ok('an entry is recognised as npm\'s (npx included), the application\'s (Windows paths too) or something else');
+  ok('an entry is recognised as HTTP (url/serverUrl), npm (npx included), Electron/Tauri app (Windows paths too) or something else');
 
   // ── the interface's endpoints ────────────────────────────────────────────
   const plane = new ControlPlane({
     socketPath: path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ag-')), 'a.sock'),
     port: 0,
     vaultPath: path.join(scratch, 'vault.json'),
+    mcpHttpUrl: 'http://127.0.0.1:39173/mcp',
     agents: { platform: 'darwin', env: {}, home, desktop: context.desktop, which: context.which, run: context.run },
   });
   const { url } = await plane.start();
@@ -206,8 +323,12 @@ try {
     let response = await api('/api/agents');
     assert.equal(response.status, 200);
     const body = await response.json();
+    assert.ok(body.engines.http.version, 'HTTP (local) reports the engine version rather than null');
     // Claude Code's last switch went through its stand-in `claude` command, which writes nothing.
-    assert.deepEqual(body.clients.map(c => c.engine), ['npm', 'app', 'app']);
+    assert.deepEqual(body.clients.map(c => c.engine), ['npm', 'app', 'app', 'app']);
+    response = await api('/api/agents/use', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ client: 'antigravity', engine: 'http' }) });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).client.engine, 'http');
     response = await api('/api/agents/use', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ client: 'codex', engine: 'npm' }) });
     assert.equal(response.status, 200);
     assert.equal((await response.json()).client.engine, 'npm');

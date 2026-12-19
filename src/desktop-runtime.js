@@ -164,6 +164,35 @@ if (process.env.SSH_MANAGER_PARENT_WATCH === '1') {
   process.stdin.on('close', () => void shutdown(0));
 }
 
+/**
+ * Report the running packaged Tauri desktop application to Options → AI tools,
+ * mirroring Electron's `ownInstallation()`. Works even when installed in a
+ * custom folder outside `/Applications` or `%LOCALAPPDATA%`.
+ * @param {string} currentVersion
+ */
+function ownInstallation(currentVersion) {
+  const appExe = process.env.SSH_MANAGER_APP_EXE || '';
+  if (!appExe) return undefined;
+  let installed = appExe;
+  if (process.platform === 'darwin') {
+    const marker = '.app/';
+    const idx = appExe.indexOf(marker);
+    if (idx < 0) return undefined;
+    installed = appExe.slice(0, idx + 4);
+  } else if (process.platform === 'linux' && process.env.APPIMAGE) {
+    installed = process.env.APPIMAGE;
+  }
+  return {
+    desktop: () => ({
+      supported: true,
+      installed: true,
+      path: installed,
+      version: currentVersion,
+      method: null,
+    }),
+  };
+}
+
 try {
   await startMcpHttp();
   let currentVersion = '0.0.0';
@@ -181,6 +210,7 @@ try {
   plane = new ControlPlane({
     socketPath: defaultSocketPath(),
     port: Number(process.env.SSH_MANAGER_CONTROL_PORT || 0),
+    agents: ownInstallation(currentVersion),
     mcpHttpUrl,
     appUpdates,
     offerDesktop: false,
