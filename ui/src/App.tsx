@@ -19,6 +19,7 @@ import { DesktopBanner } from '@/components/DesktopBanner';
 import { initAppUpdate } from '@/stores/appUpdate.store';
 import { Wizard, wizardSeen } from '@/components/Wizard';
 import { SessionTabs } from '@/components/layout/SessionTabs';
+import { WindowControls } from '@/components/layout/WindowControls';
 import { useLocale } from '@/lib/i18n';
 
 export function App() {
@@ -112,6 +113,7 @@ export function App() {
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground">
+      <WindowControls />
       {/* No strip across the window for the title bar any more. It cost every
           screen a band of nothing; the window buttons now sit in rows that
           exist anyway — the rail's top row on macOS, the right end of the page

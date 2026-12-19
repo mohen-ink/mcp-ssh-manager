@@ -286,6 +286,10 @@ body {
   --titlebar-controls: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw));
 }
 
+html.tauri-overlay {
+  --titlebar-controls: 138px;
+}
+
 .page-header {
   padding-right: calc(1rem + var(--titlebar-controls));
 }

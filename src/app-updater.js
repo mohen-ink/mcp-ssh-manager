@@ -625,12 +625,93 @@ export function createAppUpdater({
       throw new Error('Downloaded installer file is missing');
     }
     const installer = downloadedFile;
+    const hostPid = Number(process.env.SSH_MANAGER_APP_PID) || 0;
+    const appExe = process.env.SSH_MANAGER_APP_EXE || '';
+
     if (platform === 'win32') {
-      const child = spawn(installer, [], { detached: true, stdio: 'ignore' });
+      const installDir = appExe ? path.dirname(appExe) : '';
+      const relaunchExe = appExe || path.join(process.env.LOCALAPPDATA || '', 'SSH Manager', 'ssh-manager-desktop.exe');
+      const psQuote = s => `'${String(s).replace(/'/g, "''")}'`;
+      const scriptPath = path.join(os.tmpdir(), `ssh-manager-update-${Date.now()}.ps1`);
+      const script = [
+        '$ErrorActionPreference = "SilentlyContinue"',
+        `$hostPid = ${hostPid}`,
+        `$installer = ${psQuote(installer)}`,
+        `$installDir = ${psQuote(installDir)}`,
+        `$relaunchExe = ${psQuote(relaunchExe)}`,
+        'if ($hostPid -gt 0) {',
+        '  for ($i = 0; $i -lt 75; $i++) {',
+        '    if (-not (Get-Process -Id $hostPid -ErrorAction SilentlyContinue)) { break }',
+        '    Start-Sleep -Milliseconds 200',
+        '  }',
+        '} else {',
+        '  Start-Sleep -Seconds 2',
+        '}',
+        '$argLine = if ($installDir) { "/S /D=$installDir" } else { "/S" }',
+        'Start-Process -FilePath $installer -ArgumentList $argLine -Wait -WindowStyle Hidden',
+        'Start-Sleep -Milliseconds 500',
+        'if (Test-Path $relaunchExe) { Start-Process -FilePath $relaunchExe }',
+        'Remove-Item -Force $installer -ErrorAction SilentlyContinue',
+        'Remove-Item -Force $MyInvocation.MyCommand.Path -ErrorAction SilentlyContinue',
+      ].join('\r\n');
+      fs.writeFileSync(scriptPath, `\uFEFF${script}`, 'utf8');
+      const pwsh = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+      const child = spawn(
+        fs.existsSync(pwsh) ? pwsh : 'powershell.exe',
+        ['-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
+        { detached: true, windowsHide: true, stdio: 'ignore' },
+      );
       child.unref();
     } else if (platform === 'darwin') {
-      // Open the DMG (or replace /Applications/SSH Manager.app automatically if mounted)
-      const child = spawn('open', [installer], { detached: true, stdio: 'ignore' });
+      const bundleFromExe = appExe.includes('.app/') ? appExe.slice(0, appExe.indexOf('.app/') + 4) : '';
+      const targetApp = bundleFromExe || '/Applications/SSH Manager.app';
+      const shQuote = s => `'${String(s).replace(/'/g, "'\\''")}'`;
+      const scriptPath = path.join(os.tmpdir(), `ssh-manager-update-${Date.now()}.sh`);
+      const script = [
+        '#!/bin/sh',
+        `HOST_PID=${hostPid}`,
+        `DMG=${shQuote(installer)}`,
+        `TARGET=${shQuote(targetApp)}`,
+        'MOUNT="$(mktemp -d /tmp/ssh-manager-dmg.XXXXXX)"',
+        'cleanup() {',
+        '  hdiutil detach "$MOUNT" -quiet >/dev/null 2>&1 || true',
+        '  rmdir "$MOUNT" >/dev/null 2>&1 || true',
+        '  rm -f "$0"',
+        '}',
+        'if [ "$HOST_PID" -gt 0 ] 2>/dev/null; then',
+        '  i=0',
+        '  while [ "$i" -lt 75 ]; do',
+        '    kill -0 "$HOST_PID" >/dev/null 2>&1 || break',
+        '    sleep 0.2',
+        '    i=$((i + 1))',
+        '  done',
+        'else',
+        '  sleep 2',
+        'fi',
+        'if hdiutil attach "$DMG" -nobrowse -quiet -mountpoint "$MOUNT"; then',
+        '  SRC_APP="$MOUNT/SSH Manager.app"',
+        '  PARENT="$(dirname "$TARGET")"',
+        '  if [ -d "$SRC_APP" ] && [ -w "$PARENT" ]; then',
+        '    STAGE="${TARGET}.new.$$"',
+        '    rm -rf "$STAGE"',
+        '    if ditto "$SRC_APP" "$STAGE"; then',
+        '      rm -rf "$TARGET" && mv "$STAGE" "$TARGET"',
+        '      xattr -cr "$TARGET" >/dev/null 2>&1 || true',
+        '      hdiutil detach "$MOUNT" -quiet >/dev/null 2>&1 || true',
+        '      rm -f "$DMG"',
+        '      open "$TARGET"',
+        '      rmdir "$MOUNT" >/dev/null 2>&1 || true',
+        '      rm -f "$0"',
+        '      exit 0',
+        '    fi',
+        '    rm -rf "$STAGE"',
+        '  fi',
+        'fi',
+        'cleanup',
+        'open "$DMG"',
+      ].join('\n');
+      fs.writeFileSync(scriptPath, `${script}\n`, { mode: 0o700 });
+      const child = spawn('/bin/sh', [scriptPath], { detached: true, stdio: 'ignore' });
       child.unref();
     }
     onBeforeInstall();

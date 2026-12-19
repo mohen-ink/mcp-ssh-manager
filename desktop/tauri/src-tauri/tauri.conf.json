@@ -1,12 +1,13 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "SSH Manager",
-  "version": "4.4.15",
+  "version": "4.4.16",
   "identifier": "com.bvisible.ssh-manager",
   "build": {
     "frontendDist": "../loading"
   },
   "app": {
+    "withGlobalTauri": true,
     "windows": [],
     "security": {
       "csp": null

@@ -142,9 +142,14 @@ fn spawn_runtime(app: &AppHandle, smoke_test: bool) -> Result<(), String> {
     cmd.arg(&entry)
         .current_dir(&cwd)
         .env("SSH_MANAGER_PARENT_WATCH", "1")
+        .env("SSH_MANAGER_APP_PID", std::process::id().to_string())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+
+    if let Ok(exe) = std::env::current_exe() {
+        cmd.env("SSH_MANAGER_APP_EXE", strip_win_verbatim(exe));
+    }
 
     if smoke_test {
         cmd.env("SSH_MANAGER_HTTP_PORT", "0");
@@ -231,7 +236,8 @@ fn spawn_runtime(app: &AppHandle, smoke_test: bool) -> Result<(), String> {
                         }
 
                         let sep = if payload.url.contains('?') { '&' } else { '?' };
-                        let target = format!("{}{}shell=plain", payload.url, sep);
+                        let shell = if cfg!(target_os = "macos") { "macos" } else { "overlay" };
+                        let target = format!("{}{}shell={}", payload.url, sep, shell);
                         if let Ok(nav_url) = Url::parse(&target) {
                             if let Some(window) = app_handle.get_webview_window("main") {
                                 let _ = window.navigate(nav_url);
@@ -389,14 +395,14 @@ pub fn run() {
                 let runtime_arc = Arc::clone(&handle.state::<AppState>().runtime);
                 let opener_handle = handle.clone();
 
-                let window = WebviewWindowBuilder::new(
+                let mut win_builder = WebviewWindowBuilder::new(
                     app,
                     "main",
                     WebviewUrl::App("index.html".into()),
                 )
                 .title("SSH Manager")
-                .inner_size(1280.0, 840.0)
-                .min_inner_size(900.0, 600.0)
+                .inner_size(960.0, 640.0)
+                .min_inner_size(760.0, 500.0)
                 .visible(false)
                 .center()
                 .on_navigation(move |url| {
@@ -417,8 +423,20 @@ pub fn run() {
                     }
                     let _ = opener_handle.opener().open_url(url.as_str(), None::<&str>);
                     false
-                })
-                .build()?;
+                });
+
+                #[cfg(target_os = "macos")]
+                {
+                    win_builder = win_builder
+                        .title_bar_style(tauri::TitleBarStyle::Overlay)
+                        .hidden_title(true);
+                }
+                #[cfg(target_os = "windows")]
+                {
+                    win_builder = win_builder.decorations(false).shadow(true);
+                }
+
+                let window = win_builder.build()?;
 
                 let quitting_close = Arc::clone(&handle.state::<AppState>().quitting);
                 let win_for_events = window.clone();

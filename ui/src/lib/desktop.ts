@@ -32,3 +32,24 @@ export const hasOverlayControls = shell === 'overlay';
 
 /** True where the page header doubles as the bar that moves the window. */
 export const headerIsTitleBar = needsTitleBarRoom || hasOverlayControls;
+
+export interface TauriWindowLike {
+  startDragging: () => Promise<void>;
+  minimize: () => Promise<void>;
+  toggleMaximize: () => Promise<void>;
+  close: () => Promise<void>;
+  isMaximized: () => Promise<boolean>;
+}
+
+/** Current Tauri window when running inside the Tauri desktop shell, else null. */
+export function getTauriWindow(): TauriWindowLike | null {
+  const tauri = (window as unknown as { __TAURI__?: { window?: { getCurrentWindow?: () => TauriWindowLike } } }).__TAURI__;
+  try {
+    return tauri?.window?.getCurrentWindow?.() ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export const isTauriDesktop = typeof window !== 'undefined' && getTauriWindow() !== null;
+export const hasCustomWindowControls = hasOverlayControls && isTauriDesktop;
