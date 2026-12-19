@@ -2331,6 +2331,9 @@ export class ControlPlane {
       // this process's environment, which is the engine's inside the desktop
       // application and a good hint for an engine started by an AI tool.
       agentSocket: Boolean(process.env.SSH_AUTH_SOCK),
+      // The engine serving this interface, shown in Options → About: a browser
+      // tab has no other way to know it.
+      version: engineVersion(),
     });
   }
 

@@ -5,7 +5,586 @@ All notable changes to MCP SSH Manager will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [4.4.13] - 2026-12-18
+
+**A security fix: `readonly`, `restricted` and approval `destructive` read nine more spellings of a command the way the
+shell runs it.** One change you may notice: a loop whose words come from input, a substitution or a glob is refused in
+`readonly` and `restricted` where one of them stands as the command or as what `git`, `docker`, `systemctl` and the like
+are asked to do (`for v in $(cat list); do git $v …`); the usual loops (`for f in *.log; do tail -n 1 "$f"; done`,
+`while read l; do echo "$l"; done`) run as before. Details in
+[GHSA-fvqx-3723-q9wg](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-fvqx-3723-q9wg).
+
+### Security
+
+- **Nine spellings ran what the plain command is refused for**
+  ([GHSA-fvqx-3723-q9wg](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-fvqx-3723-q9wg), reported by
+  @juckchang). 4.4.10 made the three checks read a command the way the shell runs it, and these were still missed. Each
+  one ran on a server where the same command, written plainly, is refused or asked about:
+  - a redirection to a file written `>|` or `>&` (`echo x >|/srv/data/out`), in `readonly`;
+  - a redirection cut by a backslash and a newline (`git 2>\⏎ /dev/null clean -fd`);
+  - a command behind an assignment whose value holds a blank (`x="a b" git clean "-fd"`);
+  - a launcher called by its path, or followed by `--`, an option or its value (`/usr/bin/env -- "rm" -rf x`,
+    `env -u X "rm"`, `timeout -s KILL 5 "rm"`, `env -S "rm -rf x"`);
+  - `docker container stop x`, and the other management commands (`docker volume rm`, `docker image prune`,
+    `docker compose down`, `docker-compose stop`);
+  - a parameter the line gives a value: `v=clean; git $v -fd`, `for v in clean; do git $v -fd; done`,
+    `set -- clean; git $1 -fd`, `export`, `declare`. These are read as the word they hold, wherever the line uses them.
+    One filled from input (`read v`, `getopts`, `mapfile`), from a substitution (`v=$(…)`) or from a glob cannot be known:
+    `readonly` and `restricted` refuse it where it stands as the command, as what a launcher starts, as the script of
+    `sh -c` or `eval`, or as the first word after `git`, `docker`, `systemctl`, `service`, `apt`, `yum`, `dnf`, `pip`,
+    `npm`. The arguments of a function defined on the line are treated the same way;
+  - approval's `rm` with long options (`rm --recursive --force x`, and the shorter forms GNU `rm` accepts);
+  - the script of `sh -c`, `bash -c`, `eval` and the like, which was read as typed: `sh -c 'r""m -rf x'` ran `rm -rf x`.
+    It is now read as a line of its own, to a depth of four.
+
+  Affects every release from 3.5.0 to 4.4.12 (4.0.0 to 4.4.12 for approval, which does not exist before).
+- **Options in front of a verb are read.** `git -C dir reset --hard`, `apt-get -y install x`, `docker -H host stop x` and
+  `systemctl --user stop x` were not seen by the `readonly` list, which looked for the verb right after the program. Up to
+  six options, each with its value, are read. `git clean -df`, `-fdx`, `-d -f` and `--force`, and `git push -f`, are read
+  as the force options they are.
+- **A command after `do`, `then` or `{` is tested from where it starts** against `DENY_PATTERNS`: `^git\s+clean` did not
+  match `for … ; do git clean -fd; done`.
+
+### Changed
+
+- **`readonly` refuses `docker compose` and `docker-compose` when they stop, remove or restart** (`down`, `rm`, `stop`,
+  `kill`, `restart`, `pause`, `unpause`), the same as `docker stop`. The `docker` management groups (`container`,
+  `image`, `volume`, `network`, `service` and the others) are read for their `rm`, `stop`, `kill`, `restart`, `prune` and
+  `pause`. `docker ps`, `docker logs`, `docker container ls`, `docker compose ps` and `docker compose logs` are unchanged.
+- **A long line is read in time.** The new patterns stop where the same word comes again, and the parameters a line
+  sets are read to 64 combinations. A line with more than that is asked about by approval and refused by `readonly` and
+  `restricted`, as a line that cannot be read to the end already was.
+- **What stays out of reach, as before:** the value of a parameter the line does not set (`git $RESET --hard`, with
+  `RESET` set on the server), a glob, and the text an interpreter runs other than the script of `sh -c` and `eval`
+  (`python -c`, `awk`). Treat `readonly` as protection against accidents and prompt injection of the common form, and
+  give an account of its own to a server in `readonly` or `restricted` mode.
+- `tests/test-policy-forms.js` runs each line in a real shell, with `git`, `docker` and `rm` replaced by programs that
+  only write down how they were called, and checks that the three modes refuse it and that the ordinary lines still run.
+
+## [4.4.12] - 2026-12-17
+
+**A security fix: `ssh-manager sync pull`, the terminal command, no longer copies symbolic links, and the vault refuses an
+authentication tag that is not 16 bytes.** One change you may notice: a pull from the terminal leaves a server's symbolic
+links behind, as an `ssh_sync` pull has since 4.4.9. Details in
+[GHSA-p468-8v3w-f9mx](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-p468-8v3w-f9mx) and
+[GHSA-qc64-rg59-hf8m](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-qc64-rg59-hf8m).
+
+### Security
+
+- **The terminal's `ssh-manager sync pull` no longer writes through a link a server sends**
+  ([GHSA-p468-8v3w-f9mx](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-p468-8v3w-f9mx), reported by
+  @0xluk3). 4.4.9 fixed this for the `ssh_sync` tool; the command of the same name in the terminal still ran
+  `rsync -avz` for a pull, an option that has rsync create a symbolic link it is sent and write the files that follow
+  through it, so a compromised server could reach files of yours outside the destination. The command reads servers from
+  the `.env` only: one kept in the vault or in a TOML file was never reachable by it. Affects every release from 3.2.2,
+  the first that installs the `ssh-manager` command from npm.
+- **The vault and a recovery file refuse an authentication tag that is not 16 bytes**
+  ([GHSA-qc64-rg59-hf8m](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-qc64-rg59-hf8m), reported by
+  @hufng07). Values are encrypted with AES-256-GCM and a 16-byte tag. Node before 26 accepts a tag of 4 to 15 bytes on
+  decryption unless it is told the length, so whoever could write the vault file or a recovery file needed about 2^32
+  tries, not 2^128, to forge a secret. Seen on Node 18 and 24; Node 26 already refuses it. The risk is low: it takes write
+  access to the file, and every try is a decryption that fails. Everything SSH Manager has written carries 16 bytes, so no
+  existing vault or recovery file is affected.
+
+### Changed
+
+- **`ssh-manager sync pull` no longer copies symbolic links.** The other files arrive, and the command says that links are
+  not copied. A push is unchanged. `tests/test-cli-sync.js` runs the real script with a stand-in `rsync` and checks both
+  directions.
+
+## [4.4.11] - 2026-12-11
+
+**A security fix: `ssh-manager export` no longer writes passwords, key passphrases or sudo passwords.** If you ever ran it
+to a `.env` or `.toml` file, that file holds them: delete it, and change the passwords if it was shared, committed or
+synced. Details in [GHSA-pvxm-ghmq-49mq](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-pvxm-ghmq-49mq).
+
+### Security
+
+- **An export no longer carries a secret** ([GHSA-pvxm-ghmq-49mq](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-pvxm-ghmq-49mq),
+  reported by @agerescue). `ssh-manager export servers.env` and `servers.toml` wrote each server's password, key passphrase and
+  sudo password in clear, the ones held in the encrypted vault included (the loader decrypts them), into a file created readable by
+  every user of the machine (mode 0644 under the usual umask), while the command, its help and this README said that no password
+  is included. The `.csv` and `.xlsx` exports never held a secret. `.env` and `.toml` now leave the three out, and a test runs the
+  command for all four formats on a server from the vault and one from the environment. Affects every release from 4.0.0, which
+  added the command.
+
+### Changed
+
+- **A `.env` or `.toml` export no longer round-trips a password.** A server whose password you want to keep belongs in the vault:
+  `ssh-manager vault import` moves the passwords of a `.env`, and `ssh-manager vault add <name>` sets one. The engine reads the
+  vault whichever client starts it, Codex included. The loader's own writers keep writing secrets by default, which the
+  conversion of a `.env` to TOML needs.
+
+### Fixed
+
+- **The FileZilla import reads a site's remote directory as the path it stands for** (#211, by @agerescue). FileZilla writes
+  `/var/www/html` as `1 0 3 var 3 www 4 html`; the importer stored `3 var 3 www 4 html`, so `ssh_execute` without `cwd` ran
+  `cd -- '3 var 3 www 4 html'` and failed. The names are now read by their lengths, as FileZilla's own code does. A value that is not
+  a Unix path, or whose lengths do not fit, is reported in the import notes and the server is imported without a default directory.
+  A bookmark's directory is no longer taken for its site's. Servers already imported keep the directory they have: edit it.
+
+## [4.4.10] - 2026-12-08
+
+**Two security fixes: `readonly`, `restricted` and approval `destructive` now judge a command as the shell will run
+it, in a persistent session too.** One change you may notice: on a server with `readonly`, `restricted` or approval, a
+session has no terminal. Details in [GHSA-m8j2-5c59-g666](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-m8j2-5c59-g666)
+and [GHSA-m78v-cj8x-vppq](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-m78v-cj8x-vppq).
+
+### Security
+
+- **A command sent into a session now runs as it was checked** ([GHSA-m8j2-5c59-g666](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-m8j2-5c59-g666),
+  reported by @hgrgr). `ssh_session_send` typed into an interactive shell behind a terminal, and both could change a line after
+  `readonly`, `restricted` or the approval card had read it: the shell's history expansion (`!…`) rebuilt a command from pieces
+  of the same line or an earlier one, and the terminal acted on control characters, so that Ctrl-U erased the allowed start of a
+  line. On a server with `readonly`, `restricted` or approval, a session now opens a shell without a terminal and hands it each
+  command as one quoted string. History expansion and the history list are switched off, a control character other than tab and
+  newline is refused, and nothing a command starts can read the commands sent after it. Affects every release from 3.5.0 to 4.4.9.
+- **A command is judged by what the shell makes of it** ([GHSA-m78v-cj8x-vppq](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-m78v-cj8x-vppq)).
+  Approval `destructive` looked for its commands in the text as typed, so a quote, a backslash or a line cut by a backslash
+  inside a name ran a listed command with nobody asked. `readonly` and `restricted` missed some spellings too: a redirection
+  in the middle of a command (`systemctl 2>/dev/null stop nginx`), a quoted argument (`systemctl "stop" nginx`), a `$(…)` cut
+  over two lines, and, in `readonly`, a command after a here-document or `$'…'` holding a quote. All three now read the same
+  forms. This remains a guard rail: variables, interpreters, globs and quoting tricks nested in one another are out of its
+  reach. Affects every release up to 4.4.9.
+- **`readonly` reads what a redirection writes to.** The target of `>` was skipped as one word, so
+  `echo ok > $(command)` ran the command unchecked, a quoted target holding a blank hid the rest of the line, and
+  `echo x > "/etc/passwd"` passed where the unquoted form was refused. `(r{m,} x)`, a brace expansion inside a group,
+  and `{systemctl,stop,nginx}` passed too.
+- **A long line no longer holds the server up.** Some built-in patterns took quadratic time on a line repeating their first
+  word, and one brace check did on a long run of dots. A line with more to read, or nested deeper, than is followed is now
+  asked about by approval and refused by `readonly` and `restricted`.
+- **`readonly` and `restricted` refuse a lone carriage return** in every command: PowerShell, on Windows targets, reads it as the
+  start of another command.
+
+### Changed
+
+- **Approval `destructive` may ask more often.** A line the reader could misread (a here-document, `$'…'`, `${…}` with an
+  operator, a substitution beside a `#` or a `case`) is also read word by word, so a listed word inside a string of such a
+  line can be matched. `readonly` and `restricted` deny patterns read it the same way, and `restricted` refuses a backslash
+  and a newline inside a word or an operator (after a space, the usual way to cut a long command, nothing changes).
+- **Sessions on a `readonly`, `restricted` or approval server have no terminal.** Full-screen programs, password prompts,
+  `docker exec -it` and a shell opened on its own do not work there, a command that reads its input gets none, and `.bashrc`
+  and `.zshrc` are not read (the login profile is). `ssh_session_start` says when it opened such a session. Other servers,
+  those with only an audit log included, are unchanged.
+
+## [4.4.9] - 2026-12-07
+
+**A security fix: a transfer can no longer rewrite SSH Manager's own settings, and a server can no longer write
+outside the folder you pull into.** One change you may notice: an `ssh_sync` pull no longer copies symbolic links.
+Details in [GHSA-m2v5-gmvh-fr4g](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-m2v5-gmvh-fr4g) and
+[GHSA-6hxv-f7w2-f858](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-6hxv-f7w2-f858).
+
+### Security
+
+- **A transfer no longer writes SSH Manager's own files.** On an `unrestricted` server with no `TRANSFER_ROOT`,
+  `ssh_download` wrote any local path, and approval `destructive` does not ask before a download. An agent could put a
+  file of its choosing on the server and download it over `vault.json`, which removed the approval, or over `hooks.json`
+  or `.env`, which ran a command on your machine. A `readonly` or `restricted` server whose `TRANSFER_ROOT` contained the
+  manager folder allowed the same. `ssh_download` and an `ssh_sync` pull now refuse these files in every mode. Affects
+  every release from 3.0.0 (the vault exists from 4.0.0).
+- **A server can no longer plant a link and write through it.** rsync creates a symbolic link it is sent, then writes
+  the files that follow through it. A compromised server could therefore reach any file of yours from an `ssh_sync` pull,
+  whatever destination you approved and whatever the `TRANSFER_ROOT`. Seen with the `rsync` macOS ships (openrsync);
+  GNU rsync 3.2.8 refused the same list, and other GNU versions were not tested. Affects every release from 3.0.0.
+
+### Changed
+
+- **An `ssh_sync` pull no longer copies symbolic links.** The other files arrive, and the reply says that links were
+  left. A push is unchanged.
+- **An `ssh_sync` pull is refused into a folder that holds files of SSH Manager**, your home directory for one, or a
+  link that leads to them or above them. Name a subfolder.
+
+## [4.4.8] - 2026-12-07
+
+**A security fix: the command you approve is the command that runs, and `readonly` or `restricted` no longer lets
+a tunnel open a port other machines can reach.** Both are in [GHSA-hv62-w4vq-89rp](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-hv62-w4vq-89rp),
+reported by @ucsurf.
+
+### Security
+
+- **An alias rewritten while an approval is open can no longer change what runs.** `ssh_execute` expanded the alias twice: once
+  for the policy and the approval, and again, from the alias file as it was by then, to run it. `ssh_command_alias` needs no
+  approval, so an agent could start `ssh_execute status`, have you approve `printf benign`, and rewrite `status` in a second call
+  before you answered: the server ran the new command, and under `restricted` mode it never met your allow patterns. The alias is
+  now expanded once, and policy, approval and execution all see that one command. Affects every release from 4.0.0; the window
+  is the time between the check and the run, which stays open as long as an approval waits for you.
+- **`readonly` and `restricted` keep `ssh_tunnel_create` on this machine.** A tunnel was never gated: on a `readonly` server an agent
+  could open a SOCKS proxy or a forward that listens on `0.0.0.0`, or a remote forward that opens a port on the server, with no
+  question asked. These two modes now refuse a tunnel whose `localHost` is not loopback (`127.0.0.1`, any `127.x.x.x`, `::1`,
+  `localhost`) and every remote forward. A local forward or a SOCKS proxy on loopback, which is how a database or an internal page
+  is reached, works as before. Affects every release with `readonly` mode, from 3.5.0 (remote forwards exist from 4.2.0).
+
+### Changed
+
+- **Approval `destructive` now asks before a tunnel is opened.** `ssh_tunnel_create` joins the actions that interrupt you under
+  `destructive`; listing and closing tunnels never do. Servers with approval `never` (the default) are unchanged.
+- **The audit log records the command after alias expansion.** A line for `ssh_execute status` now holds what `status` stands for,
+  as the approval request already did.
+
+## [4.4.7] - 2026-12-03
+
+**A security fix: `ssh_deploy` now stays inside the transfer root.** Only servers with a `TRANSFER_ROOT` were
+affected, and for them a file outside the root is now refused. The desktop application also quits when the system
+asks it to, and Options gains an About tab.
+
+### Security
+
+- **`ssh_deploy` now stays inside the transfer root.** On a server with a `TRANSFER_ROOT`, `ssh_upload`, `ssh_download` and `ssh_sync` kept their local side in that folder, but `ssh_deploy` read any local file and sent it to the server. It now checks every file before sending the first one, and a relative path is read from the root, as for an upload. If you deploy from another folder on such a server, move the files into the root or point the root at that folder. Servers without a `TRANSFER_ROOT` are unchanged, and `readonly` and `restricted` servers already refused `ssh_deploy`. Affects 4.3.4 to 4.4.6 ([GHSA-w6p4-h278-pj6q](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-w6p4-h278-pj6q), high, reported by @nicholaswilliamsons09).
+
+### Added
+
+- **Options → About.** The version you run, in a browser tab as in the desktop application, and the way to the documentation, the release notes, the discussions, a bug report (with the version filled in), a private security report and the source.
+
+### Changed
+
+- **Options reads in a calmer order.** Updates now comes after every setting, just before About; it was fourth. Each tab has an icon, each screen of settings says in one sentence what it is for, they share the same width, and their checkboxes take the interface's colour.
+
+### Fixed
+
+- **Desktop application: a quit asked by the system now ends it.** It released the control plane, closed its window and stayed running: no menu-bar icon, neither Unix socket, so approval requests could not reach it and nothing was received, until it was quit a second time. Seen on macOS after a keyboard quit, reproduced every time with `SIGTERM`. Present since 4.0.0.
+
+## [4.4.6] - 2026-12-03
+
+**Copying from a shell works on Windows and Linux, and the `.xlsx` import is bounded.** One change of habit on
+Windows: with text selected in a shell, Ctrl+C now copies it instead of interrupting, as Windows Terminal does.
+With nothing selected it interrupts, as before.
+
+### Fixed
+
+- **Import refuses an `.xlsx` that expands past 50 MB.** The reader unzipped whatever the file declared before looking at it: a 299 KB file became 300 MB in memory ([#192](https://github.com/bvisible/mcp-ssh-manager/pull/192), thanks @ofri-peretz).
+- **Import reads at most 100,000 rows, 1,024 columns and 2,000,000 cells, and says so.** One cell referenced far to the right (`ZZZZZ1`), in a file of a few hundred bytes, made every row 12 million columns wide until the process ran out of memory. Empty cells, and formatted rows below a table, do not count.
+- **An empty cell that only carries a style no longer swallows the next cell.** Excel writes it `<c r="A2" s="1"/>`; it was read as an opening tag, so the next column came out empty (an imported server could lose its host) and a number or a shared string landed one column to the left, the latter as its index.
+- **Tags that never close are read in one pass.** The time grew with the square of their number: 60,000 unclosed `<t>` took 2 s to read, and take 1 ms.
+- **Copying from a shell works on Windows and Linux** ([#195](https://github.com/bvisible/mcp-ssh-manager/issues/195), reported by @addy87). Ctrl+Shift+C copies the selection. On Windows, Ctrl+C copies it too when something is selected, then drops the selection; with nothing selected it interrupts, as before. On Linux Ctrl+C still interrupts, except in the read-only output panels, where it copies. macOS keys are unchanged.
+- **A right click in the desktop application opens a menu** to copy and paste (and cut and select all in a text field), in a shell as elsewhere. It did nothing.
+
+## [4.4.5] - 2026-12-02
+
+**A security release: upgrade if you use `readonly` mode.** The built-in list of `readonly` mode only knew a command
+after a blank, `;`, `&` or `|`, so a command inside a subshell with no blank before it ran: `(rm -rf /srv/data)`
+deleted the folder on a `readonly` server ([GHSA-c577-5jq9-pqq3](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-c577-5jq9-pqq3), medium, reported by @InertFluid). The same
+was true of a brace group in zsh (`{rm x}`), of a quoted name after `(`, `if`, `while`, `!` or a case pattern
+(`if "rm" x; then :; fi`, in every shell), of a quoted name after a word that expands to nothing (`$u "rm" x`), and
+of zsh's `=rm x` and glob qualifiers (`ls *(e:rm:)`). `restricted` mode refused all of these lines already. Every
+release with `readonly` mode, from 3.5.0, is affected.
+
+### Fixed
+
+- **`readonly` reads a command inside a group as a command.** Each command is also read with every unquoted `(`, `)`, `{` and `}` read as a blank, and a quoted word is read as the command when it can be one: after `(`, `{`, `!`, `if`, `then`, `while`, `until`, `do`, a case pattern, zsh's `noglob`, and a word that can expand to nothing. zsh's `=rm` is read as `rm` wherever a command can stand, and a parenthesis right after a word (a zsh glob qualifier, which can run a command) is refused. Quoted text is untouched: `grep -E "(error|kill)" /var/log/syslog`, `(cd /var/log && ls)`, `f() { ls; }` and `diff <(ls a) <(ls b)` still run. A seeded test puts a stand-in for a denied command in 1,500 such lines and runs them in sh, dash, bash and zsh: none that `readonly` allows runs it.
+
+### Changed
+
+- **Desktop build tools: minimatch 11.0.10** ([GHSA-cf2h-pxjq-68xw](https://github.com/advisories/GHSA-cf2h-pxjq-68xw), [GHSA-c859-jr93-m5j4](https://github.com/advisories/GHSA-c859-jr93-m5j4), [GHSA-hqmv-qgp3-jx75](https://github.com/advisories/GHSA-hqmv-qgp3-jx75)) and tar 7.5.24. The node-tar advisories of 2026-11-28 are fixed from tar 8.0.2, which no release of electron-builder accepts yet; tar and minimatch build the desktop app and are not shipped in it or in the npm package.
+
+## [4.4.4] - 2026-12-01
+
+**A security release: upgrade if an agent can call `ssh_sync`.** `ssh_sync` handed its local path to rsync as a
+bare operand, and rsync reads an operand that starts with `-` as one of its own options: a pull to
+`local:--rsh=<command>` ran that command on the machine that runs the server, as its user, with no approval in the
+default configuration ([GHSA-m727-8qhq-9f7f](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-m727-8qhq-9f7f), high, reported by @manus-use). A push did the same when a local
+file of that name existed. `ssh_sync` is refused on `readonly` and `restricted` servers. Every published release
+from 3.0.0 is affected.
+
+### Fixed
+
+- **`ssh_sync` refuses a local or a remote path that starts with `-`, and always puts the two paths behind `--`.** The check comes first, before the local side is looked at; `--` ends rsync's options, so that a path can never be one even if something got past the check. A relative path can still be written `./-name`. Control characters are refused in the two paths too, as in the other tools since 4.4.3.
+
+### Changed
+
+- **cross-spawn 7.1.2** in both dependency trees ([GHSA-ghv9-86vm-4v8m](https://github.com/advisories/GHSA-ghv9-86vm-4v8m), critical: a command could be injected when it spawns a batch file on Windows). It comes with the MCP SDK, whose stdio client the server does not use, and with the desktop build tools; `npm audit` reports 0 vulnerabilities again.
+- Dependency updates: dotenv 18.0.10 (#188); ESLint 10 (#189), with its configuration moved to `eslint.config.js` and the same rules; the development tools knip, prettier, fast-check and @types/node (#187); the CI actions trufflehog 3.100.1 (#185) and codeql-action upload-sarif 4.39.5 (#186).
+
+## [4.4.3] - 2026-11-28
+
+**A security release: upgrade if an agent can call the database, backup or deploy tools on a server you care about.**
+A database name that starts with `-` was one correctly quoted word and still an option to the database client
+([GHSA-mwc5-p6j7-hh4q](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-mwc5-p6j7-hh4q),
+high, reported by @usdnr-dotcom). `--execute=…` makes `mysql` ignore its standard input, which is where the
+read-only transaction of `ssh_db_query` is sent, so the statement ran with write access; `--init-command=…` runs
+before anything on standard input, with the same result; `--host=…` sends the connection, and its password,
+elsewhere. `ssh_db_list`, which is allowed on `readonly` and `restricted` servers, takes the same name. Releases
+from 3.0.0, which added the database tools, are affected.
+
+### Fixed
+
+- **A tool argument that starts with `-` is refused wherever a command would read it as an option.** Quoting keeps the shell from interpreting a value; it cannot keep the program from doing so. The database tools (`ssh_db_query`, `ssh_db_list`, `ssh_db_dump`, `ssh_db_import`, and the backup, restore and scheduled-backup tools) refuse such a database name, table, import or restore file and backup directory; the file backup refuses such a path (tar's `--checkpoint-action` runs a command); `ssh_deploy` refuses such a target; `ssh_service_status` such a service name; and `ssh_tail` such a file. A relative path can still be written `./-name`.
+- **A PostgreSQL or MongoDB database name that is a connection string is refused too.** `psql`, `pg_dump` and `pg_restore` read a name containing `=` or starting with `postgresql://` as a whole connection string, and the mongo shell reads `host/name`: either could send the connection, and the password, to another host.
+- **Control characters (a line break, NUL, an escape) are refused in the same values.**
+
+### Changed
+
+- A `chmod` mode or `chown` owner given to `ssh_deploy` is now read as a value, never as an option (`chmod -- -w file` works). A `grep` filter given to `ssh_tail` or `ssh_process_manager` that starts with `-` is now a pattern, not an option (`grep -e`).
+- What does not change: a database, table, file or directory name that does not start with `-` builds exactly the command it built before.
+
+## [4.4.2] - 2026-11-28
+
+**A session starts again on CentOS 7.** 4.4.1 broke it there; found, traced and fixed by @nethinwei (#163, #180). Nothing else changes.
+
+### Fixed
+
+- **A session could not start on CentOS 7, nor when the shell took more than five seconds to answer (4.4.1, #163).** A new session sends a few set-up lines (stop the echo, drop the prompt, turn line editing off), then a readiness marker, and gave the shell five seconds to print it. On bash 4.2 (CentOS 7) the lines sent after `set +o emacs` in the same write never run, so the marker never came; line editing seems to take the lines it had read ahead with it. Behind a bastion, or with a heavy rc file, the shell can also take more than five seconds to answer. The set-up lines now go on one line, and the session waits up to thirty seconds.
+
+## [4.4.1] - 2026-11-27
+
+**Sessions: four fixes, reported and traced to the line by @nethinwei (#163).**
+They concern the session tools (start a session, send a command) and the Live page; `ssh_execute` is unchanged.
+The first was seen on a bastion that ignores the request to turn echo off; the other three
+show on any server.
+
+### Fixed
+
+- **Every command in a session came back as failed on a server that echoes its input.** The engine finds the end of a command by a marker it makes the shell print, and looked for it anywhere in the text: the echoed copy of the line that prints it was found first, so the exit status was unknown (`null`), the command was reported as failed and its output stopped at that line. The marker is now written as separate arguments, so no echo can contain it, and is read only as a whole line. A session also waits for the shell's own answer before it starts, not for the echo of the question, and asks the shell to stop echoing and to drop its prompt.
+- **`cd` and `export` did not update the session's context.** The engine read the working directory while the session was still busy, was refused ("not ready") and kept the old one. It now reads it before the session is ready again, and also after `pushd`, `popd`, `unset` and `source`.
+- **Prompts and terminal escape sequences were in the output, the working directory and the environment**, and `Working Directory` could stay `null`. The environment was also wrong on every server: `PATH`, `USER` and `HOME` were read by splitting on colons, which `PATH` contains. The output of a session command no longer carries colour codes, window titles, carriage returns or a fixed prompt the shell keeps printing. A prompt that changes with the directory, on a shell that ignores `PS1`, cannot be told from output and stays.
+- **A command sent into a session did not show on the Live page or in the history.** Only `ssh_execute` opened the stream the control plane mirrors, so a session command ran, was checked by the policy and audited, and could not be seen. The tool that sends a command into a session now opens it too: the command appears while it runs, its output as it is printed, and its exit status when it ends. With no control plane running, nothing changes.
+
+## [4.4.0] - 2026-11-26
+
+**A feature release with two interface fixes.** Nothing changes unless you turn the new
+switch on; the interface fixes only affect the desktop app and the browser interface.
+Contributed by @AnA-0823 (the tray switch, the dropdown colours) and @congzhou09 (the
+terminal fix). The Windows installer is still **not Authenticode-signed**, for the same
+reason as 4.0.0: Windows shows *"Windows protected your PC"*, *More info → Run anyway*,
+and `ssh-manager app` checks the installer against the SHA-256 in
+`release-manifest-win32.json`. macOS builds are signed and notarized.
+
+### Added
+
+- **Keep the desktop application running when its window is closed** (*Options → Appearance*, inside the desktop application). On Windows and Linux, turning this on leaves SSH Manager in the system tray so approval notifications still arrive after closing the window; each platform's default behaviour (staying in the menu bar on macOS, quitting on Windows and Linux) is unchanged.
+
+### Fixed
+
+- **Native `<select>` menus were light text on a white background in dark mode on Windows and Linux.** Transparent backgrounds on `<select>` and `<option>` exposed Chromium's white popup surface while inheriting dark-mode text colour; all five dropdowns now carry opaque theme colours.
+- **`vim` froze the terminal of the interface on its first screen** (#175, @congzhou09). vim asks the terminal for one of its modes as soon as it has drawn; xterm answered with code that the interface's build target made esbuild lower into an assignment to an undeclared variable, so the answer threw and nothing after it was drawn. The interface is now built for ES2021, which keeps the code as written; a test sends that query and expects the answer.
+
+### Changed
+
+- **Interface dependency:** `i18next` 25 to 27 (#168). The interface's languages and the language tool are unchanged.
+
+## [4.3.6] - 2026-11-25
+
+**A security release: upgrade if an agent runs in a project folder you did not write.**
+The `.env` of the folder an MCP client was started in could define a server whose
+`PROXYCOMMAND` runs a command on your machine when a tool connects to it
+([GHSA-wxcj-q5hp-wjrw](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-wxcj-q5hp-wjrw),
+high). Every release from 3.3.0, where `PROXYCOMMAND` was added, is affected.
+**One thing behaves differently on purpose:** that `.env` is no longer read unless you
+placed it or set `SSH_MANAGER_TRUST_PROJECT_ENV=1` (details below). Servers in
+`~/.ssh-manager/.env`, in a file named by `SSH_ENV_PATH` or `SSH_MANAGER_ENV`, in the
+vault or in the process environment are not affected. Nothing else changes (the release
+pipeline upgrades 3.8.5, 3.8.6, 3.8.7, every 4.0.x, 4.1.0, 4.2.0, 4.3.0, 4.3.1, 4.3.2, 4.3.3,
+4.3.4 and 4.3.5 from the registry to this version and back).
+
+The Windows installer is still **not Authenticode-signed**, for the same reason
+as 4.0.0: Windows shows *"Windows protected your PC"*, *More info → Run anyway*,
+and `ssh-manager app` checks the installer against the SHA-256 in
+`release-manifest-win32.json`. macOS builds are signed and notarized.
+
+### Security
+
+- **A project's `.env` could run a command on this machine**
+  ([GHSA-wxcj-q5hp-wjrw](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-wxcj-q5hp-wjrw),
+  reported by Pythame). The engine read the `.env` of its working directory, which is
+  whatever project the MCP client was started in, when `~/.ssh-manager/.env` did not
+  exist. That file can define a server with `SSH_SERVER_<NAME>_PROXYCOMMAND`, or point
+  `SSH_CONFIG_PATH` at a TOML with a `proxy_command`, and the engine runs that command
+  through the shell when a tool connects to the server: before any SSH banner, whatever
+  the server's mode or approval, and even when the connection then fails. A repository
+  with such a file was enough. Every release from 3.3.0, where `PROXYCOMMAND` was
+  added, is affected.
+  **One thing behaves differently on purpose:** the `.env` of the working directory is
+  no longer read, unless it is also a file you placed (`~/.ssh-manager/.env`, your
+  home's `.env`, or the install directory's, which is what a run from a checkout
+  reads) or the environment of the MCP server says `SSH_MANAGER_TRUST_PROJECT_ENV=1`.
+  A project file cannot grant that itself, and a file it names through
+  `SSH_CONFIG_PATH` is not read either. When a project `.env` that defines servers is
+  left unread, the engine says so at startup, in `ssh_list_servers` and in "server not
+  found", with the three ways to have it read: move it to `~/.ssh-manager/.env`, name
+  it with `SSH_ENV_PATH`, or set the variable (in the `env` block of the MCP client's
+  configuration, where the client's own approval of a project server applies). With a
+  file in `~/.ssh-manager/.env`, `SSH_ENV_PATH` or `SSH_MANAGER_ENV`, nothing changes.
+  Two details that come with it: a project `.env` no longer hides your home `.env`, and
+  a `.env` written into the project while the engine runs is not picked up.
+
+## [4.3.5] - 2026-11-25
+
+**A security release: upgrade if a server uses `restricted` or `readonly` mode.** A
+command a `DENY_PATTERNS` entry (or the `readonly` list) names could still run behind an
+allowed launcher such as `find -exec` or `xargs`, because the shell rewrites a word
+before it runs it
+([GHSA-4fp4-fggm-cf5c](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-4fp4-fggm-cf5c),
+high). Every release from 3.5.0, where the security modes were added, is affected.
+**Two things behave differently on purpose:** `restricted` mode now refuses `$_`,
+brace expansions and a command whose own name has a quote, a backslash, a variable
+or a glob; `readonly` mode refuses `$_` and reads a name after `/bin/` or `/sbin/`, so
+`ls -l /usr/bin/su` is refused there (details below). Nothing else changes (the release pipeline upgrades 3.8.5,
+3.8.6, 3.8.7, every 4.0.x, 4.1.0, 4.2.0, 4.3.0, 4.3.1, 4.3.2, 4.3.3 and 4.3.4 from the
+registry to this version and back).
+
+The Windows installer is still **not Authenticode-signed**, for the same reason
+as 4.0.0: Windows shows *"Windows protected your PC"*, *More info → Run anyway*,
+and `ssh-manager app` checks the installer against the SHA-256 in
+`release-manifest-win32.json`. macOS builds are signed and notarized.
+
+### Security
+
+- **A command a `DENY_PATTERNS` entry names could still run, behind an allowed
+  launcher** ([GHSA-4fp4-fggm-cf5c](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-4fp4-fggm-cf5c),
+  reported by Pythame). The patterns, and the built-in list of `readonly`, were
+  tested on the text as typed, and a shell does not run that text: `r\<newline>m`,
+  `r${x}m` (x unset), `r""m`, `r\m` and `"r"m` are all `rm`. With `^find` allowed and
+  `\brm\b` denied, `find . -exec r""m -rf x {} +` was allowed and deleted the target.
+  Every command is now also tested as the shell reads it: quotes, backslashes and
+  line continuations removed, variables read as unset and as blanks, `${x:-word}` as
+  its word, braces expanded, and the name of the command without its directory.
+  Found with a differential check against sh, dash, bash, ksh and zsh (1,500 random
+  spellings of `rm` behind `find`, `xargs` and `env`), which is now part of the tests.
+- **Fixed alongside:** `/usr/bin/rm` and `find -exec /bin/rm` were not seen by the
+  `readonly` list; a command name written with a quote or a variable (`ls""x`) matched
+  an allow pattern for another name than the one the shell ran.
+
+### Changed
+
+- **`restricted` mode now refuses what a line can use to spell a name:** `$_`,
+  brace expansions (`{a,b}`, `{1..3}`) and a command whose own name has a quote,
+  a backslash, a variable or a glob (`"ls" -l`, `\ls`). Arguments are not affected
+  (`ls "/var/log"`, `echo $HOME`, `find . -name "*.log"`).
+- **`readonly` mode refuses `$_`, and reads a name after `/bin/` or `/sbin/`:**
+  `ls -l /usr/bin/su` is now refused. A quoted argument is still an argument
+  (`grep "kill -9" /var/log/syslog` runs); a quoted command name is not (`"rm" -rf x`).
+- **A glob or an interpreter is still out of reach of a deny pattern.** The security
+  modes document lists what an allow pattern should not admit.
+
+## [4.3.4] - 2026-11-23
+
+**A security release: upgrade.** `ssh_download` wrote any local path it was given,
+including for servers in `readonly` or `restricted` mode
+([GHSA-2v9g-gm8g-mxgj](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-2v9g-gm8g-mxgj),
+high, found by the maintainer). Every release from 3.0.0 is affected. **One thing
+behaves differently on purpose:** a download from a `readonly` or `restricted`
+server is now refused outside `~/.ssh-manager/transfers`; if you download to a
+folder of your own, set `TRANSFER_ROOT` for that server (see below). Nothing else
+changes (the release pipeline upgrades 3.8.5, 3.8.6, 3.8.7, every 4.0.x, 4.1.0,
+4.2.0, 4.3.0, 4.3.1, 4.3.2 and 4.3.3 from the registry to this version and back).
+
+The Windows installer is still **not Authenticode-signed**, for the same reason
+as 4.0.0: Windows shows *"Windows protected your PC"*, *More info → Run anyway*,
+and `ssh-manager app` checks the installer against the SHA-256 in
+`release-manifest-win32.json`. macOS builds are signed and notarized.
+
+### Security
+
+- **A server in `readonly` or `restricted` mode can no longer have a download written
+  anywhere on this machine.** `ssh_download` writes a local file and never looked at
+  the path, in any mode, and is not blocked in `readonly` or `restricted` because it
+  changes nothing on the server. An agent that cannot run a command on such a server
+  could still create a file there (a redirect to `/tmp` is allowed in `readonly`) and
+  download it over `~/.zshrc`, or into `~/.ssh/authorized_keys`, which a later shell
+  or login then ran. The local side of a transfer now has a **transfer root**: a
+  `readonly` or `restricted` server downloads into `~/.ssh-manager/transfers` (made
+  the first time, private to you; a relative local path is read from it), and any
+  server can name its own folder with `SSH_SERVER_<NAME>_TRANSFER_ROOT` (TOML:
+  `transfer_root`), which then also holds `ssh_upload` and `ssh_sync` to it. A path is
+  judged by where it really is after following links, a link as the file is refused,
+  and a download is received beside its place and moved there, so a failed one leaves
+  no half file. Servers in `unrestricted` mode with no root are not filtered, as
+  before. **If you download from a `readonly` or `restricted` server to a folder of
+  your own, set `TRANSFER_ROOT` to it**: a download elsewhere is refused with a message
+  that names the folder. Found while comparing this project with another SSH server
+  for MCP that confines its transfers the same way.
+
+## [4.3.3] - 2026-11-21
+
+**A security release: upgrade if you use `restricted` mode.** On a server in
+`restricted` mode, a command could be hidden from the allowlist and still run
+([GHSA-86xm-rv3h-r4f2](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-86xm-rv3h-r4f2),
+high, reported by @Fastyyy123). Every release from 3.8.6 is affected. Servers in
+`readonly` mode and servers without a mode are not (nothing else changes; the
+release pipeline upgrades 3.8.5, 3.8.6, 3.8.7, every 4.0.x, 4.1.0, 4.2.0, 4.3.0,
+4.3.1 and 4.3.2 from the registry to this version and back).
+
+The Windows installer is still **not Authenticode-signed**, for the same reason
+as 4.0.0: Windows shows *"Windows protected your PC"*, *More info → Run anyway*,
+and `ssh-manager app` checks the installer against the SHA-256 in
+`release-manifest-win32.json`. macOS builds are signed and notarized.
+
+### Security
+
+- **`restricted` mode no longer lets a command hide from the allowlist**
+  (GHSA-86xm-rv3h-r4f2, reported by @Fastyyy123). The allowlist is checked against
+  each command the line runs, found by reading the line, and the reader did not
+  recognise comments: a quote or a trailing backslash in one made it see fewer
+  commands than the shell ran, so `echo x # it's` followed by a line with `touch`
+  and a second apostrophe ran `touch` on a server that allowed only `^echo`. Looking
+  for the same thing in other places found four more ways, fixed together: a
+  here-document body that opens a quote; an ANSI-C quote (`$'a\'b'`, which ends
+  at a different place in dash than in bash, ksh and zsh); a `${…}` that is more than
+  a plain name, which includes `${ command; }` of ksh and bash 5.3; and parentheses,
+  which zsh and fish read as commands (`echo =(touch x)`), reachable when the login
+  shell reads the line, that is with `timeout: 300000` or in a session. Comments are
+  now read as comments and left out of the command they follow (so an apostrophe or
+  a `;` in a comment is no longer a refusal), and the other four are refused with a
+  reason. Unquoted parentheses, here-documents, `$'…'` and `${x:-word}` in a command
+  that `restricted` mode allows were never reliable, and are now refused. `readonly`
+  mode is not affected: it also tests the whole line. A new test runs random lines
+  through the policy and the shells of the machine (sh, dash, bash, zsh) and fails if
+  one the policy allows runs a command it never checked.
+
+## [4.3.2] - 2026-11-21
+
+**A fix to the Live page.** A command that did not finish, because its call timed
+out or its connection dropped, stayed on "running" until the control plane was
+restarted ([#159](https://github.com/bvisible/mcp-ssh-manager/issues/159), thanks to
+@TillNano). It is a display problem only: the commands, their results, the audit
+log and approvals were never affected. Nothing else changes (the release pipeline
+upgrades 3.8.5, 3.8.6, 3.8.7, every 4.0.x, 4.1.0, 4.2.0, 4.3.0 and 4.3.1 from the
+registry to this version and back).
+
+The Windows installer is still **not Authenticode-signed**, for the same reason
+as 4.0.0: Windows shows *"Windows protected your PC"*, *More info → Run anyway*,
+and `ssh-manager app` checks the installer against the SHA-256 in
+`release-manifest-win32.json`. macOS builds are signed and notarized.
+
+### Fixed
+
+- **A command that did not finish no longer stays "running" on the Live page**
+  (#159, thanks to @TillNano, who traced it to the line). When an `ssh_execute`
+  call threw instead of returning, a timeout or a dropped connection, the engine
+  never told the control plane the command had ended: the entry read "running"
+  until the control plane restarted, and the stream's socket stayed open, one of
+  each per failed command for as long as the application ran. The engine now
+  closes the stream however the call ends, reporting `exit -1` (the code the
+  reply to the agent already carries) when there is no exit code, and the control
+  plane ends an entry itself when its connection closes without an end event, as
+  when the engine is killed or its client is closed mid-command. The command, its
+  result, the audit log and the approval were never affected.
+
+## [4.3.1] - 2026-11-20
+
+**A security release: upgrade.** An `ssh_deploy` request showed no command on the
+approval card, so what it was going to do could not be read
+([GHSA-vx67-5jmh-4xq2](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-vx67-5jmh-4xq2),
+moderate, reported by @Fastyyy123). Every release from 3.0.0 is affected; nothing
+else changes (the release pipeline upgrades 3.8.5, 3.8.6, 3.8.7, every 4.0.x,
+4.1.0, 4.2.0 and 4.3.0 from the registry to this version and back).
+
+The Windows installer is still **not Authenticode-signed**, for the same reason
+as 4.0.0: Windows shows *"Windows protected your PC"*, *More info → Run anyway*,
+and `ssh-manager app` checks the installer against the SHA-256 in
+`release-manifest-win32.json`. macOS builds are signed and notarized.
+
+### Security
+
+- **The approval card shows what a deploy or an upload is going to do**
+  (GHSA-vx67-5jmh-4xq2, reported by @Fastyyy123). A request without a command line
+  read "(no command)", so someone approving an `ssh_deploy` could not see its files,
+  their target paths, or its `restart` option, which runs as a shell command on the
+  server as the SSH user (the Deployment Guide has always shown it as one, while the
+  tool description called it a service). The card now shows the arguments the engine
+  sent, with every secret already removed, and the tool description and the guide
+  say what `restart` is. `restart` itself is unchanged, because existing deployments
+  pass commands such as `cd /opt/app && ./bin/restart`; `readonly` and `restricted`
+  servers still refuse `ssh_deploy`.
 
 ## [4.3.0] - 2026-11-19
 

@@ -32,7 +32,8 @@ import electronUpdater from 'electron-updater';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { localShellLaunch, localShellName } from './local-shell.mjs';
 import { nativeLanguage, nativeText } from './locale.mjs';
-import { applicationMenuTemplate } from './native-menu.mjs';
+import { applicationMenuTemplate, contextMenuTemplate } from './native-menu.mjs';
+import { quitAfterStop, shouldQuitOnWindowAllClosed } from './window-close.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -371,6 +372,11 @@ function createWindow(url) {
     }
   });
 
+  mainWindow.webContents.on('context-menu', (_event, params) => {
+    const template = contextMenuTemplate(params, nativeLang());
+    if (template.length) Menu.buildFromTemplate(template).popup({ window: mainWindow ?? undefined });
+  });
+
   // The page has to reserve room for the window buttons, which a hidden title
   // bar draws *over* the content. It cannot know that on its own — the same
   // page is served to an ordinary browser tab, where there is nothing to avoid.
@@ -700,6 +706,8 @@ function createTray() {
     console.error(`No tray icon at ${iconPath}; continuing without it.`);
     return;
   }
+  // macOS repaints template images for the current bar; without this the glyph
+  // is a black square on a dark menu bar.
   if (process.platform === 'darwin') icon.setTemplateImage(true);
   try {
     tray = new Tray(windows ? icon.resize({ width: 32, height: 32 }) : icon);
@@ -708,6 +716,8 @@ function createTray() {
     return;
   }
   tray.setToolTip('SSH Manager');
+  // Clicking the icon itself opens the menu on macOS; elsewhere it is expected
+  // to raise the window, and the menu is on right-click.
   if (process.platform !== 'darwin') tray.on('click', showMainWindow);
   refreshTray();
   // Two seconds: fast enough that a blocked agent is visible almost at once,
@@ -823,10 +833,16 @@ app.whenReady().then(async () => {
   });
 });
 
-// A Windows window hidden to the tray never closes. If the tray could not be
-// created, the last window really closes and the app must not run invisibly.
+// On macOS, closing the window leaves the app in the menu bar by default;
+// on Windows, close/minimize hides to the tray when a tray icon exists so the
+// local MCP HTTP service stays reachable; elsewhere it quits unless the user
+// asked to keep it in the tray under Options → Appearance.
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin' && quitState === 'running') app.quit();
+  if (quitState !== 'running') return;
+  const home = plane ? path.dirname(plane.store.vaultPath) : undefined;
+  if (shouldQuitOnWindowAllClosed({ platform: process.platform, home, hasTray: Boolean(tray) })) {
+    app.quit();
+  }
 });
 
 app.on('before-quit', async event => {
@@ -835,9 +851,13 @@ app.on('before-quit', async event => {
   if (quitState === 'stopping') return;
   quitState = 'stopping';
   if (tray) { tray.destroy(); tray = null; }
-  const closing = plane;
+  const current = plane;
   plane = null;
-  await Promise.allSettled([closing?.stop(), stopMcpHttp()]);
-  quitState = 'stopped';
-  app.quit();
+  const closing = {
+    stop: async () => {
+      await Promise.allSettled([current?.stop(), stopMcpHttp()]);
+      quitState = 'stopped';
+    },
+  };
+  await quitAfterStop(app, closing);
 });

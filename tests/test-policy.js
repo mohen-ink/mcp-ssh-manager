@@ -390,6 +390,126 @@ test('readonly: destructive commands inside $(…) and backticks are caught', ()
   assertEqual(evaluatePolicy({ name: 's', mode: 'readonly' }, 'ssh_execute', 'ls -la $(pwd)').allowed, true, 'read-only substitution passes');
 });
 
+// ── tunnels (a tunnel opens a network path; readonly and restricted keep it on this machine) ──
+
+const tunnelPolicy = (mode, args) =>
+  evaluatePolicy({ name: 's', mode, allowPatterns: ['^echo '] }, 'ssh_tunnel_create', undefined, args);
+
+test('tunnels: a loopback local forward or SOCKS proxy stays allowed in readonly and restricted', () => {
+  _clearCompiledCache();
+  assertTrue(!READONLY_BLOCKED_TOOLS.has('ssh_tunnel_create'),
+    'the tool itself is not blocked: opt-in users reach a database through a loopback tunnel');
+  for (const mode of ['readonly', 'restricted']) {
+    for (const localHost of [undefined, '', '127.0.0.1', '127.0.0.2', 'localhost', 'LOCALHOST', '::1']) {
+      for (const type of ['local', 'dynamic']) {
+        assertEqual(tunnelPolicy(mode, { type, localHost, localPort: 5432, remoteHost: '10.0.0.5', remotePort: 5432 }).allowed, true,
+          `${mode} ${type} on ${JSON.stringify(localHost)}`);
+      }
+    }
+  }
+});
+
+test('tunnels: readonly and restricted refuse a listener that other machines can reach', () => {
+  _clearCompiledCache();
+  for (const mode of ['readonly', 'restricted']) {
+    for (const localHost of ['0.0.0.0', '::', '192.168.1.20', '10.0.0.7', 'example.com', ' 127.0.0.1', '127.0.0.1 ', '127.0.0.256', '::ffff:127.0.0.1', '[::1]']) {
+      for (const type of ['local', 'dynamic']) {
+        const result = tunnelPolicy(mode, { type, localHost, localPort: 8080, remoteHost: '127.0.0.1', remotePort: 80 });
+        assertEqual(result.allowed, false, `${mode} ${type} on ${JSON.stringify(localHost)}`);
+        assertTrue(result.reason.includes('ssh_tunnel_create') && result.reason.includes(mode), `reason names the tool and the mode: ${result.reason}`);
+      }
+    }
+  }
+});
+
+test('tunnels: readonly and restricted refuse a remote forward, which opens a port on the server', () => {
+  _clearCompiledCache();
+  for (const mode of ['readonly', 'restricted']) {
+    assertEqual(tunnelPolicy(mode, { type: 'remote', localPort: 22, remoteHost: '127.0.0.1', remotePort: 2222 }).allowed, false, `${mode} remote`);
+    assertEqual(tunnelPolicy(mode, { type: 'remote', localHost: '127.0.0.1', localPort: 22, remoteHost: '0.0.0.0', remotePort: 2222 }).allowed, false, `${mode} remote, public bind`);
+  }
+});
+
+test('tunnels: a call that cannot be read is refused in readonly and restricted', () => {
+  _clearCompiledCache();
+  for (const mode of ['readonly', 'restricted']) {
+    assertEqual(evaluatePolicy({ name: 's', mode }, 'ssh_tunnel_create').allowed, false, `${mode} without arguments`);
+    assertEqual(tunnelPolicy(mode, { type: 'bridge', localPort: 1 }).allowed, false, `${mode} unknown type`);
+    assertEqual(tunnelPolicy(mode, { localPort: 1 }).allowed, false, `${mode} no type`);
+  }
+});
+
+test('tunnels: unrestricted and missing modes are unchanged', () => {
+  for (const mode of [undefined, 'unrestricted']) {
+    for (const args of [{ type: 'dynamic', localHost: '0.0.0.0', localPort: 1080 }, { type: 'remote', localPort: 22, remoteHost: '0.0.0.0', remotePort: 2222 }]) {
+      assertEqual(evaluatePolicy({ name: 's', mode }, 'ssh_tunnel_create', undefined, args).allowed, true, `${mode} ${args.type}`);
+    }
+  }
+});
+
+test('tunnels: the other tunnel tools and other tools ignore the extra argument', () => {
+  _clearCompiledCache();
+  for (const toolName of ['ssh_tunnel_list', 'ssh_tunnel_close']) {
+    assertEqual(evaluatePolicy({ name: 's', mode: 'readonly' }, toolName, undefined, { type: 'remote' }).allowed, true, toolName);
+  }
+  assertEqual(evaluatePolicy({ name: 's', mode: 'readonly' }, 'ssh_execute', 'ls', { type: 'remote' }).allowed, true, 'ssh_execute');
+});
+
+// ── characters that change a line after it was checked (GHSA-m8j2) ───────────
+
+const checkedServers = {
+  readonly: { name: 's', mode: 'readonly' },
+  restricted: { name: 's', mode: 'restricted', allowPatterns: ['^docker (ps|logs)'] },
+  approval: { name: 's', approval: 'destructive' }
+};
+
+test('sessions: control characters the terminal acts on are refused wherever commands are checked', () => {
+  _clearCompiledCache();
+  const rewritten = {
+    'Ctrl-U (erase the line)': 'docker logs x\u0015touch /tmp/p',
+    'DEL (erase a character)': 'docker ps rX\u007fm',
+    'a lone carriage return': 'docker ps\rtouch /tmp/p',
+    'Ctrl-W': 'docker ps x\u0017',
+    'Ctrl-C': 'docker ps\u0003',
+    'Escape': 'docker ps\u001b',
+    'the pinned history character': 'docker ps \u0002#'
+  };
+  for (const [kind, server] of Object.entries(checkedServers)) {
+    for (const [what, command] of Object.entries(rewritten)) {
+      const decision = evaluatePolicy(server, 'ssh_session_send', command);
+      assertEqual(decision.allowed, false, `${kind}: ${what}`);
+    }
+  }
+});
+
+test('sessions: tabs and newlines stay allowed, a carriage return does not', () => {
+  for (const server of [checkedServers.readonly, checkedServers.approval]) {
+    for (const command of ['echo\ta', 'echo a\necho b']) {
+      assertEqual(evaluatePolicy(server, 'ssh_session_send', command).allowed, true, JSON.stringify(command));
+    }
+    // The session converts CRLF before it asks: any CR still there is refused.
+    assertEqual(evaluatePolicy(server, 'ssh_session_send', 'echo a\r\necho b').allowed, false, 'CRLF');
+  }
+});
+
+test('sessions: a server without checks takes any character, as before', () => {
+  for (const server of [{ name: 's' }, { name: 's', mode: 'unrestricted' }, { name: 's', approval: 'never' }, { name: 's', auditLog: '/tmp/audit.log' }]) {
+    assertEqual(evaluatePolicy(server, 'ssh_session_send', 'a\u0015b\rc\u0003').allowed, true, JSON.stringify(server));
+  }
+});
+
+test('a lone carriage return is refused in readonly and restricted for every command tool', () => {
+  _clearCompiledCache();
+  for (const toolName of COMMAND_BEARING_TOOLS) {
+    if (toolName === 'ssh_execute_sudo') continue;
+    for (const server of [checkedServers.readonly, checkedServers.restricted]) {
+      assertEqual(evaluatePolicy(server, toolName, 'docker ps\rRemove-Item x').allowed, false, `${server.mode} ${toolName}`);
+    }
+  }
+  assertEqual(evaluatePolicy({ name: 's' }, 'ssh_execute', 'a\rb').allowed, true, 'unrestricted ssh_execute unchanged');
+  assertEqual(evaluatePolicy(checkedServers.readonly, 'ssh_execute', 'printf "a\u001b[0m"').allowed, true, 'no terminal: other characters stay');
+});
+
 // ── summary ───────────────────────────────────────────────────────────────────
 
 console.log('\n' + YELLOW + 'Results:' + NC);

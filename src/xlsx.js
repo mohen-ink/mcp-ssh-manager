@@ -109,11 +109,21 @@ function zip(entries) {
 }
 
 /**
+ * The most an archive may expand to, all entries together. A server list is a
+ * few kilobytes; a few kilobytes of deflate can claim gigabytes, and reading
+ * one should fail with a message rather than take the process down with it.
+ */
+const MAX_UNZIPPED_BYTES = 50 * 1024 * 1024;
+
+/**
  * Read a ZIP archive into a map of name → contents.
  *
  * Walks the central directory rather than scanning for local headers: the
  * directory is authoritative, and a file whose entries were rewritten in place
  * (which Excel does) can carry stale local headers.
+ *
+ * The declared uncompressed sizes are checked before anything is inflated, and
+ * inflating is capped too, since a declared size is only what the file says.
  *
  * @param {Buffer} buf
  * @returns {Map<string, Buffer>}
@@ -131,11 +141,15 @@ function unzip(buf) {
   let at = buf.readUInt32LE(end + 16);
   /** @type {Map<string, Buffer>} */
   const files = new Map();
+  let budget = MAX_UNZIPPED_BYTES;
+  const tooLarge = () => new Error(
+    `Archive expands to more than ${MAX_UNZIPPED_BYTES / 1024 / 1024} MB; not a spreadsheet this reads`);
 
   for (let i = 0; i < count; i++) {
     if (buf.readUInt32LE(at) !== 0x02014b50) break;
     const method = buf.readUInt16LE(at + 10);
     const compressed = buf.readUInt32LE(at + 20);
+    const uncompressed = buf.readUInt32LE(at + 24);
     const nameLength = buf.readUInt16LE(at + 28);
     const extraLength = buf.readUInt16LE(at + 30);
     const commentLength = buf.readUInt16LE(at + 32);
@@ -150,7 +164,21 @@ function unzip(buf) {
     const raw = buf.subarray(dataAt, dataAt + compressed);
 
     if (!name.endsWith('/')) {
-      files.set(name, method === 0 ? Buffer.from(raw) : zlib.inflateRawSync(raw));
+      if (uncompressed > budget) throw tooLarge();
+      let data;
+      if (method === 0) {
+        data = Buffer.from(raw);
+      } else {
+        try {
+          data = zlib.inflateRawSync(raw, { maxOutputLength: Math.max(budget, 1) });
+        } catch (error) {
+          if (/** @type {NodeJS.ErrnoException} */ (error).code === 'ERR_BUFFER_TOO_LARGE') throw tooLarge();
+          throw error;
+        }
+      }
+      if (data.length > budget) throw tooLarge();
+      budget -= data.length;
+      files.set(name, data);
     }
     at += 46 + nameLength + extraLength + commentLength;
   }
@@ -163,7 +191,7 @@ const ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', '\'': '
 const escape = value => String(value).replace(/[&<>"']/g, c => ESCAPES[c]);
 
 const UNESCAPES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: '\'' };
-const unescape = text => text.replace(/&(amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);/g,
+export const unescape = text => text.replace(/&(amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);/g,
   (_, entity) => {
     if (entity[0] !== '#') return UNESCAPES[entity];
     return String.fromCodePoint(entity[1] === 'x'
@@ -184,6 +212,81 @@ function columnOf(reference) {
 
 /* --------------------------------------------------------------------- read */
 
+/*
+ * The size of table this reads. A server list is tens of rows and columns; a
+ * few bytes can name a cell millions of columns away, and padding every row up
+ * to it used all the memory of the process.
+ */
+const MAX_COLUMNS = 1024;
+const MAX_ROWS = 100000;
+const MAX_CELLS = 2000000;
+
+const tableTooLarge = () => new Error(
+  `Spreadsheet too large: this reads up to ${MAX_ROWS} rows, ${MAX_COLUMNS} columns and ${MAX_CELLS} cells`);
+
+/**
+ * What follows each match of `opening`, up to the next one, one piece at a time.
+ *
+ * @param {string} xml
+ * @param {RegExp} opening - A global expression
+ */
+function* sections(xml, opening) {
+  let match = opening.exec(xml);
+  while (match) {
+    const from = opening.lastIndex;
+    const next = opening.exec(xml);
+    yield xml.slice(from, next ? next.index : xml.length);
+    match = next;
+  }
+}
+
+/**
+ * Every `<name …>` element of `xml`, found in one pass.
+ *
+ * A regular expression over the whole text started again from each tag that
+ * never closes, so a few hundred kilobytes of `<t>` took minutes to read. This
+ * only moves forward.
+ *
+ * @param {string} xml
+ * @param {string} name
+ * @returns {Generator<{attributes: string, body: string, closed: boolean}>}
+ *   `body` is empty for `<name/>`; for an element that never closes it is the
+ *   rest of the text, and `closed` is false.
+ */
+function* elements(xml, name) {
+  const opening = new RegExp(`<${name}(?=[\\s/>])`, 'g');
+  const closing = `</${name}>`;
+  while (opening.exec(xml)) {
+    const from = opening.lastIndex;
+    const end = xml.indexOf('>', from);
+    if (end < 0) return;
+    if (xml[end - 1] === '/') {
+      yield { attributes: xml.slice(from, end - 1), body: '', closed: true };
+      opening.lastIndex = end + 1;
+      continue;
+    }
+    const at = xml.indexOf(closing, end + 1);
+    yield { attributes: xml.slice(from, end), body: xml.slice(end + 1, at < 0 ? xml.length : at), closed: at >= 0 };
+    if (at < 0) return;
+    opening.lastIndex = at + closing.length;
+  }
+}
+
+/** The text of a string item or an inline string, which can be split across runs. */
+function textOf(xml) {
+  const parts = [];
+  for (const run of elements(xml, 't')) {
+    if (run.closed) parts.push(unescape(run.body));
+  }
+  return parts.join('');
+}
+
+/** What the first `<v>` of a cell holds. */
+function valueOf(xml) {
+  for (const value of elements(xml, 'v')) return value.closed ? value.body : '';
+  return '';
+}
+
 /**
  * Read the first worksheet as rows of strings.
  *
@@ -199,11 +302,7 @@ export function readSheet(buf) {
   const shared = [];
   const sharedXml = files.get('xl/sharedStrings.xml');
   if (sharedXml) {
-    for (const item of sharedXml.toString('utf8').split(/<si[\s>]/).slice(1)) {
-      // A string can be split across runs; concatenate every <t> in the item.
-      const parts = [...item.matchAll(/<t[^>]*>([\s\S]*?)<\/t>/g)].map(m => unescape(m[1]));
-      shared.push(parts.join(''));
-    }
+    for (const item of sections(sharedXml.toString('utf8'), /<si[\s>]/g)) shared.push(textOf(item));
   }
 
   const sheetName = [...files.keys()].find(name => /^xl\/worksheets\/sheet\d+\.xml$/.test(name));
@@ -213,31 +312,43 @@ export function readSheet(buf) {
   /** @type {string[][]} */
   const rows = [];
   let width = 0;
+  // Rows with nothing in them are only kept when a row with a value follows: a
+  // sheet formatted far past its table is still the size of its table.
+  let blank = 0;
 
-  for (const rowXml of sheet.split(/<row[\s>]/).slice(1)) {
+  for (const rowXml of sections(sheet, /<row[\s>]/g)) {
     /** @type {string[]} */
     const row = [];
-    for (const cell of rowXml.matchAll(/<c\s([^>]*?)\/?>([\s\S]*?)(?:<\/c>|$)/g)) {
-      const attributes = cell[1];
-      const body = cell[2];
+    let next = 0;
+    for (const cell of elements(rowXml, 'c')) {
+      const { attributes, body } = cell;
       const reference = /r="([A-Z]+\d+)"/.exec(attributes)?.[1];
-      const index = reference ? columnOf(reference) : row.length;
+      const index = reference ? columnOf(reference) : next;
+      next = index + 1;
       const type = /t="([^"]+)"/.exec(attributes)?.[1];
 
       let value = '';
       if (type === 's') {
-        const at = Number(/<v>(\d+)<\/v>/.exec(body)?.[1]);
-        value = shared[at] ?? '';
+        const at = valueOf(body);
+        value = /^\d+$/.test(at) ? shared[Number(at)] ?? '' : '';
       } else if (type === 'inlineStr') {
-        value = [...body.matchAll(/<t[^>]*>([\s\S]*?)<\/t>/g)].map(m => unescape(m[1])).join('');
+        value = textOf(body);
       } else {
-        value = unescape(/<v>([\s\S]*?)<\/v>/.exec(body)?.[1] ?? '');
+        value = unescape(valueOf(body));
       }
+      value = value.trim();
 
+      // An empty cell, such as one that only carries a style, widens nothing.
+      if (!value) continue;
+      if (index >= MAX_COLUMNS) throw tableTooLarge();
       while (row.length < index) row.push('');
-      row[index] = value.trim();
+      row[index] = value;
     }
+    if (!row.length) { blank++; continue; }
+    const count = rows.length + blank + 1;
     width = Math.max(width, row.length);
+    if (count > MAX_ROWS || count * width > MAX_CELLS) throw tableTooLarge();
+    for (; blank; blank--) rows.push([]);
     rows.push(row);
   }
 

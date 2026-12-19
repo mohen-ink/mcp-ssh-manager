@@ -59,6 +59,26 @@ jobs:
           node scripts/test-upgrade-from-published.mjs 4.0.3
           node scripts/test-upgrade-from-published.mjs 4.1.0
           node scripts/test-upgrade-from-published.mjs 4.2.0
+          node scripts/test-upgrade-from-published.mjs 4.3.0
+          node scripts/test-upgrade-from-published.mjs 4.3.1
+          node scripts/test-upgrade-from-published.mjs 4.3.2
+          node scripts/test-upgrade-from-published.mjs 4.3.3
+          node scripts/test-upgrade-from-published.mjs 4.3.4
+          node scripts/test-upgrade-from-published.mjs 4.3.5
+          node scripts/test-upgrade-from-published.mjs 4.3.6
+          node scripts/test-upgrade-from-published.mjs 4.4.0
+          node scripts/test-upgrade-from-published.mjs 4.4.1
+          node scripts/test-upgrade-from-published.mjs 4.4.2
+          node scripts/test-upgrade-from-published.mjs 4.4.3
+          node scripts/test-upgrade-from-published.mjs 4.4.4
+          node scripts/test-upgrade-from-published.mjs 4.4.5
+          node scripts/test-upgrade-from-published.mjs 4.4.6
+          node scripts/test-upgrade-from-published.mjs 4.4.7
+          node scripts/test-upgrade-from-published.mjs 4.4.8
+          node scripts/test-upgrade-from-published.mjs 4.4.9
+          node scripts/test-upgrade-from-published.mjs 4.4.10
+          node scripts/test-upgrade-from-published.mjs 4.4.11
+          node scripts/test-upgrade-from-published.mjs 4.4.12
       # The same two steps as test.yml: Playwright from ui/package-lock.json
       # (npx finds the installed one), never a version npm exec would resolve.
       - name: Install browser
