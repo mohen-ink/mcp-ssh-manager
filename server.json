@@ -6,12 +6,12 @@
     "url": "https://github.com/mohen-ink/mcp-ssh-manager",
     "source": "github"
   },
-  "version": "4.4.16",
+  "version": "4.4.17",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "mcp-ssh-manager",
-      "version": "4.4.16",
+      "version": "4.4.17",
       "transport": {
         "type": "stdio"
       },

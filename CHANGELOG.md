@@ -5,6 +5,17 @@ All notable changes to MCP SSH Manager will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.4.17] - 2026-12-19
+
+### 新增
+- **AI 工具**面板新增 **Google Antigravity** 跨平台（macOS / Windows / Linux）支持：自动检测 Antigravity App、Antigravity CLI（`agy`）、Antigravity IDE 及 IDE 插件，统一读写全局 `~/.gemini/config/mcp_config.json`（兼容旧版 1.x `~/.gemini/antigravity/mcp_config.json` 回退）。
+- 支持为 Google Antigravity 一键切换 **本地 HTTP 服务**（写入 Streamable HTTP 的 `serverUrl`）以及 **桌面客户端 / npm（stdio）** 引擎，切换时保留其他 MCP 服务与 `timeoutSeconds` 等自定义字段。
+
+### 修复
+- 修复 **AI 工具** 面板中 `HTTP (local)` 引擎显示“版本未知”的问题，现正确展示当前引擎版本号。
+- 修复 Tauri 桌面端（内置 `runtime/bin/node` 与 `runtime/engine`）在 macOS / Windows / Linux 上被误报为“本机未安装”的问题。
+- 补全 **AI 工具** 面板中尚未国际化的状态文案（英文、简体中文、法语、日语）。
+
 ## [4.4.16] - 2026-12-19
 
 ### 新增
