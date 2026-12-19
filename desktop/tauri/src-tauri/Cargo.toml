@@ -1,6 +1,6 @@
 [package]
 name = "ssh-manager-desktop"
-version = "4.4.17"
+version = "4.4.18"
 description = "SSH Manager desktop application"
 authors = ["mohen-ink"]
 edition = "2021"

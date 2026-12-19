@@ -1,6 +1,6 @@
 {
   "name": "ssh-manager-tauri",
-  "version": "4.4.17",
+  "version": "4.4.18",
   "private": true,
   "type": "module",
   "scripts": {

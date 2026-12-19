@@ -5,6 +5,11 @@ All notable changes to MCP SSH Manager will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.4.18] - 2026-12-19
+
+### 优化
+- **macOS 菜单栏常驻体验**：关闭主窗口（红叉 / `Cmd+W`）隐藏到后台时自动隐藏 Dock 栏图标（切换为 `ActivationPolicy::Accessory`），仅保留顶部菜单栏图标与本地 MCP 服务；通过菜单栏「Show SSH Manager」或再次打开应用时自动恢复 Dock 图标并聚焦窗口。
+
 ## [4.4.17] - 2026-12-19
 
 ### 新增
