@@ -85,6 +85,7 @@ export interface ServerConfig {
   agentPublicKeyPath?: string;
   /** A password is saved in the vault (its value never leaves it). */
   hasPassword?: boolean;
+  hasPassphrase?: boolean;
   allowPatterns?: string[];
   denyPatterns?: string[];
   auditLog?: string;
@@ -110,6 +111,7 @@ interface VaultServer {
   port?: number;
   user?: string;
   hasPassword?: boolean;
+  hasPassphrase?: boolean;
   keyPath?: string;
   defaultDir?: string;
   group?: string;
@@ -157,6 +159,7 @@ function toServerConfig(server: VaultServer): ServerConfig {
     forwardAgent: server.forwardAgent,
     agentPublicKeyPath: server.agentPublicKeyPath,
     hasPassword: server.hasPassword,
+    hasPassphrase: server.hasPassphrase,
     allowPatterns: server.allowPatterns,
     denyPatterns: server.denyPatterns,
     auditLog: server.auditLog,
@@ -191,6 +194,8 @@ export const imports = {
 };
 
 export const servers = {
+  secret: (name: string) =>
+    post<{ password: string | null; passphrase: string | null; sudoPassword: string | null }>('/api/servers/secret', { name }),
   async list(): Promise<ServerConfig[]> {
     const data = await get<{ servers: VaultServer[] }>('/api/servers');
     return data.servers.map(toServerConfig);

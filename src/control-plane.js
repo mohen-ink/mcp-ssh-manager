@@ -823,6 +823,7 @@ export class ControlPlane {
         id ? { ok: true } : { error: 'Which command?' });
     }
     if (req.method === 'POST' && url.pathname === '/api/migration') return this.#runMigration(req, res);
+    if (req.method === 'POST' && url.pathname === '/api/servers/secret') return this.#serveServerSecret(req, res);
     if (req.method === 'POST' && url.pathname === '/api/servers') return this.#saveServer(req, res);
     if (req.method === 'DELETE' && url.pathname === '/api/servers') {
       return this.#deleteServer(url.searchParams.get('name'), res);
@@ -1133,6 +1134,28 @@ export class ControlPlane {
     }
     res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
     res.end(JSON.stringify({ servers, vaultPath: this.store.vaultPath }));
+  }
+
+  /** @param {import('http').IncomingMessage} req @param {import('http').ServerResponse} res */
+  #serveServerSecret(req, res) {
+    this.#readJsonBody(req, res, payload => {
+      const name = typeof payload?.name === 'string' ? payload.name.trim().toLowerCase() : '';
+      if (!name) return this.#json(res, 400, { error: 'Server name is required' });
+      try {
+        const all = this.store.getAllDecrypted();
+        const entry = Object.prototype.hasOwnProperty.call(all, name) ? all[name] : null;
+        if (!entry) return this.#json(res, 404, { error: `Unknown server: ${name}` });
+        res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+        res.end(JSON.stringify({
+          password: typeof entry.password === 'string' ? entry.password : null,
+          passphrase: typeof entry.passphrase === 'string' ? entry.passphrase : null,
+          sudoPassword: typeof entry.sudoPassword === 'string' ? entry.sudoPassword : null,
+        }));
+      } catch (error) {
+        logger.error('Cannot read server secret from the vault', { server: name, error: error.message });
+        return this.#json(res, 500, { error: 'Cannot read credentials from the vault.' });
+      }
+    });
   }
 
   /** @param {import('http').ServerResponse} res */

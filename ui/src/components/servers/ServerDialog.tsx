@@ -1,5 +1,6 @@
-import { cloneElement, useEffect, useId, useState, type ReactElement } from 'react';
-import { ChevronDown, LockKeyhole, ShieldCheck } from 'lucide-react';
+import { cloneElement, useEffect, useId, useState, type ReactElement, type ReactNode } from 'react';
+import { Check, ChevronDown, Copy, Eye, EyeOff, LockKeyhole, ShieldCheck } from 'lucide-react';
+import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -20,7 +21,62 @@ export function ServerDialog({ server, prefill, onClose, onSaved }: {
   const [draft, setDraft] = useState<ServerConfig>(server ?? { ...BLANK, ...prefill });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [showPassword, setShowPassword] = useState(false);
+  const [showPassphrase, setShowPassphrase] = useState(false);
+  const [savedSecrets, setSavedSecrets] = useState<{ password: string | null; passphrase: string | null } | null>(null);
+  const [copiedField, setCopiedField] = useState<'host' | 'username' | 'password' | 'passphrase' | null>(null);
   const set = <K extends keyof ServerConfig>(key: K, value: ServerConfig[K]) => setDraft(current => ({ ...current, [key]: value }));
+
+  const loadSavedSecrets = async () => {
+    if (savedSecrets) return savedSecrets;
+    if (!server) return { password: null, passphrase: null };
+    try {
+      const result = await api.secret(server.name);
+      const next = { password: result.password, passphrase: result.passphrase };
+      setSavedSecrets(next);
+      return next;
+    } catch {
+      toast.error(tr("Failed to load saved credential"));
+      return null;
+    }
+  };
+
+  const copyField = async (field: 'host' | 'username' | 'password' | 'passphrase') => {
+    let value: string | null | undefined;
+    if (field === 'host') value = draft.host;
+    else if (field === 'username') value = draft.username;
+    else if (field === 'password') {
+      value = draft.password !== undefined ? draft.password : (await loadSavedSecrets())?.password;
+    } else {
+      value = draft.passphrase !== undefined ? draft.passphrase : (await loadSavedSecrets())?.passphrase;
+    }
+    if (!value) return;
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedField(field);
+      toast.success(tr("Copied"));
+      setTimeout(() => setCopiedField(current => (current === field ? null : current)), 1500);
+    } catch {
+      toast.error(tr("Copy failed"));
+    }
+  };
+
+  const toggleReveal = async (field: 'password' | 'passphrase') => {
+    const currentlyShown = field === 'password' ? showPassword : showPassphrase;
+    if (currentlyShown) {
+      if (field === 'password') setShowPassword(false);
+      else setShowPassphrase(false);
+      return;
+    }
+    const edited = field === 'password' ? draft.password : draft.passphrase;
+    const hasSaved = field === 'password' ? Boolean(server?.hasPassword) : Boolean(server?.hasPassphrase);
+    if (edited === undefined && hasSaved) {
+      const loaded = await loadSavedSecrets();
+      if (!loaded) return;
+    }
+    if (field === 'password') setShowPassword(true);
+    else setShowPassphrase(true);
+  };
 
   // An agent key (the public key of one identity the SSH agent holds) cannot be combined with a
   // password, a private key or agent forwarding: the engine refuses the connection. The form
@@ -55,17 +111,91 @@ export function ServerDialog({ server, prefill, onClose, onSaved }: {
             <Field label={tr("Group")}><Input value={draft.category ?? ''} placeholder={tr("optional")} onChange={e => set('category', e.target.value)} /></Field>
           </div>
           <div className="grid grid-cols-[1fr_6rem] gap-3">
-            <Field label={tr("Host")}><Input required value={draft.host} placeholder="example.com" onChange={e => set('host', e.target.value)} /></Field>
+            <Field label={tr("Host")} trailing={
+              <Button type="button" variant="outline" size="icon-sm" disabled={!draft.host} aria-label={tr("Copy host")} title={tr("Copy host")} onClick={() => void copyField('host')}>
+                {copiedField === 'host' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+              </Button>
+            }>
+              <Input required value={draft.host} placeholder="example.com" onChange={e => set('host', e.target.value)} />
+            </Field>
             <Field label={tr("Port")}><Input required type="number" min={1} max={65535} value={draft.port || ''} onChange={e => set('port', Number(e.target.value))} /></Field>
           </div>
           <div className="grid grid-cols-2 gap-3">
-            <Field label={tr("User")}><Input required value={draft.username} autoComplete="off" onChange={e => set('username', e.target.value)} /></Field>
-            <Field label={tr("Password")}><Input type="password" autoComplete="new-password" disabled={usesAgentKey}
-              placeholder={usesAgentKey ? tr("Not used with an agent key") : server ? tr("unchanged") : tr("optional")} onChange={e => set('password', e.target.value)} /></Field>
+            <Field label={tr("User")} trailing={
+              <Button type="button" variant="outline" size="icon-sm" disabled={!draft.username} aria-label={tr("Copy username")} title={tr("Copy username")} onClick={() => void copyField('username')}>
+                {copiedField === 'username' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+              </Button>
+            }>
+              <Input required value={draft.username} autoComplete="off" onChange={e => set('username', e.target.value)} />
+            </Field>
+            <Field label={tr("Password")} trailing={<>
+              <Button
+                type="button"
+                variant="outline"
+                size="icon-sm"
+                disabled={usesAgentKey || (!draft.password && !server?.hasPassword)}
+                aria-label={showPassword ? tr("Hide password") : tr("Show password")}
+                title={showPassword ? tr("Hide password") : tr("Show password")}
+                onClick={() => void toggleReveal('password')}
+              >
+                {showPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="icon-sm"
+                disabled={usesAgentKey || (!draft.password && !server?.hasPassword)}
+                aria-label={tr("Copy password")}
+                title={tr("Copy password")}
+                onClick={() => void copyField('password')}
+              >
+                {copiedField === 'password' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+              </Button>
+            </>}>
+              <Input
+                type={showPassword ? 'text' : 'password'}
+                autoComplete="new-password"
+                disabled={usesAgentKey}
+                value={draft.password !== undefined ? draft.password : (showPassword ? (savedSecrets?.password ?? '') : '')}
+                placeholder={usesAgentKey ? tr("Not used with an agent key") : server ? tr("unchanged") : tr("optional")}
+                onChange={e => set('password', e.target.value)}
+              />
+            </Field>
           </div>
           <Field label={tr("Private key")}><Input value={usesAgentKey ? '' : draft.privateKey ?? ''} disabled={usesAgentKey}
             placeholder={usesAgentKey ? tr("Not used with an agent key") : "~/.ssh/id_ed25519"} onChange={e => set('privateKey', e.target.value)} /></Field>
-          <Field label={tr("Key passphrase")}><Input type="password" autoComplete="new-password" placeholder={server ? tr("unchanged") : tr("if your key is encrypted")} onChange={e => set('passphrase', e.target.value)} /></Field>
+          <Field label={tr("Key passphrase")} trailing={<>
+            <Button
+              type="button"
+              variant="outline"
+              size="icon-sm"
+              disabled={!draft.passphrase && !server?.hasPassphrase}
+              aria-label={showPassphrase ? tr("Hide key passphrase") : tr("Show key passphrase")}
+              title={showPassphrase ? tr("Hide key passphrase") : tr("Show key passphrase")}
+              onClick={() => void toggleReveal('passphrase')}
+            >
+              {showPassphrase ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="icon-sm"
+              disabled={!draft.passphrase && !server?.hasPassphrase}
+              aria-label={tr("Copy key passphrase")}
+              title={tr("Copy key passphrase")}
+              onClick={() => void copyField('passphrase')}
+            >
+              {copiedField === 'passphrase' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+            </Button>
+          </>}>
+            <Input
+              type={showPassphrase ? 'text' : 'password'}
+              autoComplete="new-password"
+              value={draft.passphrase !== undefined ? draft.passphrase : (showPassphrase ? (savedSecrets?.passphrase ?? '') : '')}
+              placeholder={server ? tr("unchanged") : tr("if your key is encrypted")}
+              onChange={e => set('passphrase', e.target.value)}
+            />
+          </Field>
           <Field label={tr("Agent public key")}
             hint={hasOtherCredential && !usesAgentKey
               ? tr("Clear the password, the private key and agent forwarding to use an agent key.")
@@ -123,10 +253,11 @@ export function ServerDialog({ server, prefill, onClose, onSaved }: {
   );
 }
 
-function Field({ label, hint, children }: { label: string; hint?: string; children: ReactElement<{ id?: string }> }) {
+function Field({ label, hint, trailing, children }: { label: string; hint?: string; trailing?: ReactNode; children: ReactElement<{ id?: string }> }) {
   useLocale();
   const id = useId();
-  return <div className="grid gap-1.5"><label htmlFor={id} className="text-sm font-medium">{label}</label>{cloneElement(children, { id })}{hint && <p className="text-xs text-muted-foreground">{hint}</p>}</div>;
+  const control = cloneElement(children, { id });
+  return <div className="grid gap-1.5"><label htmlFor={id} className="text-sm font-medium">{label}</label>{trailing ? <div className="flex items-center gap-1.5">{control}{trailing}</div> : control}{hint && <p className="text-xs text-muted-foreground">{hint}</p>}</div>;
 }
 function Patterns({ label, value, onChange }: { label: string; value?: string[]; onChange: (value: string[]) => void }) {
   useLocale();

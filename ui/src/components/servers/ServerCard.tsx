@@ -1,6 +1,7 @@
 import { useState, useCallback } from 'react'
-import { Monitor, FolderOpen, Terminal, Pencil, Trash2, ShieldCheck } from 'lucide-react'
+import { Monitor, FolderOpen, Terminal, Pencil, Trash2, ShieldCheck, Copy, Check, KeyRound, User } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
@@ -14,6 +15,7 @@ import {
   AlertDialogCancel,
   AlertDialogAction
 } from '@/components/ui/alert-dialog'
+import { servers as serversApi } from '@/lib/api'
 import type { ServerConfig } from '@/types/electron'
 import { useWorkspaceStore } from '@/stores/workspace.store'
 import { generateId } from '@/lib/utils'
@@ -35,6 +37,32 @@ export function ServerCard({ server, editMode, viewMode, onEdit, onDelete }: Ser
     type: 'dual-browser' | 'ssh-terminal'
     existingId: string
   } | null>(null)
+  const [copiedKey, setCopiedKey] = useState<'host' | 'username' | 'password' | null>(null)
+
+  const copyText = useCallback(async (key: 'host' | 'username' | 'password', value: string | null | undefined) => {
+    if (!value) return
+    try {
+      await navigator.clipboard.writeText(value)
+      setCopiedKey(key)
+      toast.success(tr("Copied"))
+      setTimeout(() => setCopiedKey(current => (current === key ? null : current)), 1500)
+    } catch {
+      toast.error(tr("Copy failed"))
+    }
+  }, [])
+
+  const copyPassword = useCallback(async () => {
+    try {
+      const secret = await serversApi.secret(server.name)
+      if (!secret.password) {
+        toast.error(tr("Failed to load saved credential"))
+        return
+      }
+      await copyText('password', secret.password)
+    } catch {
+      toast.error(tr("Failed to load saved credential"))
+    }
+  }, [server.name, copyText])
 
   // Connection status selectors (individual selectors avoid unnecessary re-renders)
   const hasBrowser = useWorkspaceStore((s) =>
@@ -170,6 +198,23 @@ export function ServerCard({ server, editMode, viewMode, onEdit, onDelete }: Ser
             ) : (
               <>
                 <ActionButton
+                  icon={copiedKey === 'host' ? Check : Copy}
+                  tooltip={tr("Copy host")}
+                  onClick={() => void copyText('host', server.host)}
+                />
+                <ActionButton
+                  icon={copiedKey === 'username' ? Check : User}
+                  tooltip={tr("Copy username")}
+                  onClick={() => void copyText('username', server.username)}
+                />
+                {server.hasPassword && (
+                  <ActionButton
+                    icon={copiedKey === 'password' ? Check : KeyRound}
+                    tooltip={tr("Copy password")}
+                    onClick={() => void copyPassword()}
+                  />
+                )}
+                <ActionButton
                   icon={FolderOpen}
                   tooltip={t('actions.browse')}
                   onClick={openFileBrowser}
@@ -240,6 +285,25 @@ export function ServerCard({ server, editMode, viewMode, onEdit, onDelete }: Ser
                 <FolderOpen className="h-3.5 w-3.5" />{tr("Files")}</Button>
               <Button variant="outline" size="sm" aria-label={tr("Open a shell")} onClick={openSshTerminal}>
                 <Terminal className="h-3.5 w-3.5" />{tr("Shell")}</Button>
+              <div className="ml-auto flex items-center gap-0.5">
+                <ActionButton
+                  icon={copiedKey === 'host' ? Check : Copy}
+                  tooltip={tr("Copy host")}
+                  onClick={() => void copyText('host', server.host)}
+                />
+                <ActionButton
+                  icon={copiedKey === 'username' ? Check : User}
+                  tooltip={tr("Copy username")}
+                  onClick={() => void copyText('username', server.username)}
+                />
+                {server.hasPassword && (
+                  <ActionButton
+                    icon={copiedKey === 'password' ? Check : KeyRound}
+                    tooltip={tr("Copy password")}
+                    onClick={() => void copyPassword()}
+                  />
+                )}
+              </div>
             </>
           )}
         </div>

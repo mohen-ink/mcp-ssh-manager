@@ -1,0 +1,16 @@
+{
+  "name": "ssh-manager-tauri",
+  "version": "4.4.14",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "prepare-runtime": "node prepare-runtime.mjs",
+    "icons": "tauri icon ../electron/resources/icon.png",
+    "dev": "tauri dev",
+    "build": "npm run prepare-runtime && tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.5.0",
+    "node-pty": "^1.1.0"
+  }
+}

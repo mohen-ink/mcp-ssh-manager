@@ -1,4 +1,4 @@
-name: Tag Release (macOS & Windows)
+name: Tag Release (Tauri macOS & Windows)
 
 on:
   push:
@@ -33,15 +33,17 @@ jobs:
           fi
           VERSION="${TAG#v}"
           ROOT_VER="$(node -p "require('./package.json').version")"
-          DESKTOP_VER="$(node -p "require('./desktop/electron/package.json').version")"
-          if [[ "$ROOT_VER" != "$VERSION" ]]; then
-            echo "::error::package.json version ($ROOT_VER) does not match tag ($TAG)."
-            exit 1
-          fi
-          if [[ "$DESKTOP_VER" != "$VERSION" ]]; then
-            echo "::error::desktop/electron/package.json version ($DESKTOP_VER) does not match tag ($TAG)."
-            exit 1
-          fi
+          TAURI_PKG_VER="$(node -p "require('./desktop/tauri/package.json').version")"
+          TAURI_CONF_VER="$(node -p "require('./desktop/tauri/src-tauri/tauri.conf.json').version")"
+          CARGO_VER="$(sed -n 's/^version = "\(.*\)"/\1/p' desktop/tauri/src-tauri/Cargo.toml | head -n 1)"
+          for pair in "package.json:$ROOT_VER" "desktop/tauri/package.json:$TAURI_PKG_VER" "tauri.conf.json:$TAURI_CONF_VER" "Cargo.toml:$CARGO_VER"; do
+            name="${pair%%:*}"
+            val="${pair#*:}"
+            if [[ "$val" != "$VERSION" ]]; then
+              echo "::error::$name version ($val) does not match tag ($TAG)."
+              exit 1
+            fi
+          done
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
@@ -104,12 +106,12 @@ jobs:
         include:
           - os: macos-latest
             platform: darwin
-            build: npm run build:mac
+            arch: arm64
           - os: windows-latest
             platform: win32
-            build: npm run build:win
+            arch: x64
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -122,58 +124,73 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             ui/package-lock.json
-            desktop/electron/package-lock.json
+            desktop/tauri/package-lock.json
 
-      - name: Install engine and interface dependencies
+      - name: Install engine and UI dependencies
         shell: bash
         run: npm ci && npm ci --prefix ui
 
-      - name: Build interface
-        shell: bash
-        run: npm run build:ui
-
-      - name: Install desktop dependencies
-        working-directory: desktop/electron
+      - name: Install Tauri CLI and slim PTY dependency
+        working-directory: desktop/tauri
         shell: bash
         run: npm ci
 
-      - name: Build desktop installers
-        working-directory: desktop/electron
+      - name: Prepare bundled Node runtime and build Tauri installer
+        working-directory: desktop/tauri
         shell: bash
-        run: |
-          ${{ matrix.build }} -- --publish never \
-            "-c.publish.owner=${{ github.repository_owner }}" \
-            "-c.publish.repo=${{ github.event.repository.name }}"
+        run: npm run build
 
       - name: Smoke test packaged macOS app
         if: matrix.platform == 'darwin'
         shell: bash
-        run: node scripts/smoke-desktop.mjs "desktop/electron/dist/mac-arm64/SSH Manager.app/Contents/MacOS/SSH Manager"
+        run: |
+          TMP_HOME="$(mktemp -d)"
+          RESULT="$TMP_HOME/result.json"
+          SSH_MANAGER_HOME="$TMP_HOME" SSH_MANAGER_KEY_SOURCE=file \
+            SSH_MANAGER_APPROVAL_SOCKET="$TMP_HOME/approval.sock" \
+            SSH_RELEASE_SMOKE_RESULT="$RESULT" \
+            "desktop/tauri/src-tauri/target/release/bundle/macos/SSH Manager.app/Contents/MacOS/ssh-manager-desktop" --release-smoke-test
+          cat "$RESULT"
+          node -e "const r = JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')); if (!r.ok || !r.url || !r.mcpHttpUrl) process.exit(1);" "$RESULT"
 
       - name: Smoke test packaged Windows app
         if: matrix.platform == 'win32'
-        shell: bash
-        run: node scripts/smoke-desktop.mjs "desktop/electron/dist/win-unpacked/SSH Manager.exe"
+        shell: pwsh
+        run: |
+          $tmp = Join-Path $env:RUNNER_TEMP ("tauri-smoke-" + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $tmp | Out-Null
+          $result = Join-Path $tmp "result.json"
+          $env:SSH_MANAGER_HOME = $tmp
+          $env:SSH_MANAGER_KEY_SOURCE = "file"
+          $env:SSH_MANAGER_APPROVAL_SOCKET = "\\.\pipe\mcp-ssh-tauri-smoke"
+          $env:SSH_RELEASE_SMOKE_RESULT = $result
+          $p = Start-Process -FilePath "desktop/tauri/src-tauri/target/release/ssh-manager-desktop.exe" -ArgumentList "--release-smoke-test" -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "Smoke test exited $($p.ExitCode)" }
+          Get-Content $result
+          node -e "const r = JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')); if (!r.ok || !r.url || !r.mcpHttpUrl) process.exit(1);" $result
 
-      - name: Finalize hashes and blockmaps
-        working-directory: desktop/electron
+      - name: Stage normalized installers
         shell: bash
         env:
-          RELEASE_COMMIT: ${{ github.sha }}
-        run: node finalize-artifacts.mjs dist
+          VERSION: ${{ needs.validate.outputs.version }}
+          PLATFORM: ${{ matrix.platform }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          mkdir -p staged
+          if [[ "$PLATFORM" == "darwin" ]]; then
+            DMG="$(ls desktop/tauri/src-tauri/target/release/bundle/dmg/*.dmg | head -n 1)"
+            cp "$DMG" "staged/SSH-Manager-${VERSION}-${ARCH}.dmg"
+          else
+            EXE="$(ls desktop/tauri/src-tauri/target/release/bundle/nsis/*-setup.exe | head -n 1)"
+            cp "$EXE" "staged/SSH-Manager-${VERSION}-${ARCH}-setup.exe"
+          fi
+          ls -lh staged
 
       - name: Upload desktop artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: desktop-${{ matrix.platform }}
-          path: |
-            desktop/electron/dist/*.dmg
-            desktop/electron/dist/*.zip
-            desktop/electron/dist/*.exe
-            desktop/electron/dist/*.blockmap
-            desktop/electron/dist/*.yml
-            !desktop/electron/dist/builder-*.yml
-            desktop/electron/dist/release-manifest-*.json
+          path: staged/*
           if-no-files-found: error
 
   publish:
