@@ -16,7 +16,7 @@ import { useAppUpdate } from '@/stores/appUpdate.store';
 import { useWorkspace } from '@/stores/workspace';
 import { tr, trn, useLocale } from '@/lib/i18n';
 
-const RELEASES = 'https://github.com/bvisible/mcp-ssh-manager/releases';
+const RELEASES = 'https://github.com/mohen-ink/mcp-ssh-manager/releases';
 
 function when(iso: string | undefined): string {
   if (!iso) return tr("not yet");

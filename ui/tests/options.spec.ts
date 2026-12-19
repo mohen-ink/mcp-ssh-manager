@@ -5,7 +5,7 @@ import AxeBuilder from '@axe-core/playwright';
 import fs from 'node:fs';
 import { test, expect } from './fixtures';
 
-const REPOSITORY = 'https://github.com/bvisible/mcp-ssh-manager';
+const REPOSITORY = 'https://github.com/mohen-ink/mcp-ssh-manager';
 const { version } = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
 const SETTINGS = ['Appearance', 'Vault', 'AI tools', 'Alerts', 'Groups', 'Tunnels', 'Known hosts'];
 

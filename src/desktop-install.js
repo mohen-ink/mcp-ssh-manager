@@ -42,7 +42,7 @@ import { Transform } from 'stream';
 import { pipeline } from 'stream/promises';
 
 /** Where people can pick a file by hand when there is nothing to install here. */
-export const RELEASES_PAGE = 'https://github.com/bvisible/mcp-ssh-manager/releases';
+export const RELEASES_PAGE = 'https://github.com/mohen-ink/mcp-ssh-manager/releases';
 
 /** Release assets live under `<this>/v<version>/<file>`. */
 const RELEASE_BASE_URL = `${RELEASES_PAGE}/download`;

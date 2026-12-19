@@ -152,5 +152,5 @@ linux:
 # release assets, which electron-builder writes beside the installers.
 publish:
   provider: github
-  owner: bvisible
+  owner: mohen-ink
   repo: mcp-ssh-manager

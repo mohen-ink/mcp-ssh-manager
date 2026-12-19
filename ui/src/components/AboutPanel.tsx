@@ -12,7 +12,7 @@ import { BrandMark } from '@/components/BrandMark';
 import { useAppUpdate } from '@/stores/appUpdate.store';
 import { tr, useLocale } from '@/lib/i18n';
 
-const REPOSITORY = 'https://github.com/bvisible/mcp-ssh-manager';
+const REPOSITORY = 'https://github.com/mohen-ink/mcp-ssh-manager';
 
 export function AboutPanel({ engineVersion }: { engineVersion: string }) {
   useLocale();
@@ -26,7 +26,7 @@ export function AboutPanel({ engineVersion }: { engineVersion: string }) {
     { icon: MessageCircle, href: `${REPOSITORY}/discussions`, title: tr('Ask a question'), hint: tr('Setup help and ideas, in discussions everyone can read.') },
     { icon: Bug, href: `${REPOSITORY}/issues/new?template=bug_report.yml&version=${encodeURIComponent(version)}`, title: tr('Report a problem'), hint: tr('Public, with the version filled in. Leave out passwords and keys.') },
     { icon: ShieldAlert, href: `${REPOSITORY}/security/advisories/new`, title: tr('Report a security flaw'), hint: tr('In private, to the maintainers only.') },
-    { icon: Code2, href: REPOSITORY, title: tr('Source code'), hint: 'github.com/bvisible/mcp-ssh-manager' },
+    { icon: Code2, href: REPOSITORY, title: tr('Source code'), hint: 'github.com/mohen-ink/mcp-ssh-manager' },
   ];
 
   return (
