@@ -3,15 +3,15 @@
   "name": "io.github.bvisible/mcp-ssh-manager",
   "description": "SSH for AI agents: commands, files, backups and health, with approval, a vault and an audit trail",
   "repository": {
-    "url": "https://github.com/bvisible/mcp-ssh-manager",
+    "url": "https://github.com/mohen-ink/mcp-ssh-manager",
     "source": "github"
   },
-  "version": "4.4.13",
+  "version": "4.4.14",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "mcp-ssh-manager",
-      "version": "4.4.13",
+      "version": "4.4.14",
       "transport": {
         "type": "stdio"
       },

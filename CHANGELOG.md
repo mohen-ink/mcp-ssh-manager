@@ -5,6 +5,18 @@ All notable changes to MCP SSH Manager will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.4.14] - 2026-12-19
+
+### 新增
+- 支持本地 MCP Streamable HTTP 服务模式（`src/mcp-http.js`），桌面端自动拉起并托管本地 HTTP MCP 端点（默认 `127.0.0.1:39173/mcp`），支持多会话并发与独立重连。
+- AI 工具设置界面（Options → AI tools）新增本地 HTTP 引擎切换选项及中/英/法/日四语文案。
+- 新增 `v*` tag 自动构建并发布 macOS（`dmg` / `zip`）与 Windows（`setup.exe`）安装包的 GitHub Actions 工作流（`.github/workflows/tag-release.yml`）。
+
+### 变更
+- 合并上游 `v4.3.1` 至 `v4.4.13` 的全部安全加固、会话修复与桌面端改进。
+- Windows 桌面端关闭或最小化时隐藏到系统托盘保持本地 MCP HTTP 服务在线，完善托盘图标打包、点击唤起与优雅退出逻辑。
+- 将桌面端自动更新源（`electron-updater`）、CLI 下载源及界面仓库链接切换为 `mohen-ink/mcp-ssh-manager`。
+
 ## [4.4.13] - 2026-12-18
 
 **A security fix: `readonly`, `restricted` and approval `destructive` read nine more spellings of a command the way the
