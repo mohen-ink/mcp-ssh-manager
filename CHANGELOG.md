@@ -5,6 +5,15 @@ All notable changes to MCP SSH Manager will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.4.15] - 2026-12-19
+
+### 新增
+- 桌面端迁移至 **Tauri v2 + 内置单架构 Node 24 运行时**（`desktop/tauri`、`src/desktop-runtime.js`），完整保留系统托盘、Windows 关闭/最小化藏托盘保持本地 MCP HTTP 服务在线、macOS 原生编辑菜单与去 `.pdb` 瘦身版 `node-pty` 本地终端，Windows 安装包体积由 239 MB 大幅缩减至约 27 MB。
+- 服务器卡片与列表新增一键复制 **主机/IP**、**账户**、**密码** 按钮；服务器编辑弹窗支持一键复制 Host / User，并支持密码与密钥口令的明文查看/复制（通过受 token 保护的 `POST /api/servers/secret` 按需单条解密，列表接口继续不暴露明文）。
+
+### 变更
+- `v*` tag 自动发布工作流（`.github/workflows/tag-release.yml`）切换为 Tauri v2 的 macOS（`.dmg`）与 Windows（`setup.exe`）原生双端构建、冒烟测试与 GitHub Release 发布。
+
 ## [4.4.14] - 2026-12-19
 
 ### 新增
