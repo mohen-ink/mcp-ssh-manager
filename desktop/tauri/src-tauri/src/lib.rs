@@ -75,6 +75,11 @@ impl AppState {
 }
 
 fn show_main_window(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
+        let _ = app.show();
+    }
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();
@@ -241,9 +246,8 @@ fn spawn_runtime(app: &AppHandle, smoke_test: bool) -> Result<(), String> {
                         if let Ok(nav_url) = Url::parse(&target) {
                             if let Some(window) = app_handle.get_webview_window("main") {
                                 let _ = window.navigate(nav_url);
-                                let _ = window.show();
-                                let _ = window.set_focus();
                             }
+                            show_main_window(&app_handle);
                         }
                     }
                 }
@@ -440,11 +444,16 @@ pub fn run() {
 
                 let quitting_close = Arc::clone(&handle.state::<AppState>().quitting);
                 let win_for_events = window.clone();
+                #[cfg(target_os = "macos")]
+                let app_for_close = handle.clone();
                 window.on_window_event(move |event| match event {
                     WindowEvent::CloseRequested { api, .. } => {
                         if !quitting_close.load(Ordering::SeqCst) {
                             api.prevent_close();
                             let _ = win_for_events.hide();
+                            #[cfg(target_os = "macos")]
+                            let _ = app_for_close
+                                .set_activation_policy(tauri::ActivationPolicy::Accessory);
                         }
                     }
                     #[cfg(target_os = "windows")]
