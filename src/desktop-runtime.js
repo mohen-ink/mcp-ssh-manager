@@ -25,6 +25,7 @@ process.env.SSH_HISTORY_FILE ||= path.join(homeDir, 'command-history.json');
 
 const { ControlPlane } = await import('./control-plane.js');
 const { defaultSocketPath } = await import('./approval.js');
+const { createAppUpdater } = await import('./app-updater.js');
 
 const require = createRequire(import.meta.url);
 
@@ -165,16 +166,34 @@ if (process.env.SSH_MANAGER_PARENT_WATCH === '1') {
 
 try {
   await startMcpHttp();
+  let currentVersion = '0.0.0';
+  try {
+    currentVersion = JSON.parse(fs.readFileSync(path.join(engineRoot, 'package.json'), 'utf8')).version || currentVersion;
+  } catch { /* fallback */ }
+  const appUpdates = createAppUpdater({
+    currentVersion,
+    homeDir,
+    onBeforeInstall: () => {
+      process.stdout.write('SSH_MANAGER_DESKTOP_QUIT\n');
+      setTimeout(() => void shutdown(0), 250).unref();
+    },
+  });
   plane = new ControlPlane({
     socketPath: defaultSocketPath(),
     port: Number(process.env.SSH_MANAGER_CONTROL_PORT || 0),
     mcpHttpUrl,
+    appUpdates,
     offerDesktop: false,
   });
   const localShell = localShellProvider();
   if (localShell) plane.setLocalShellProvider(localShell);
   const { url } = await plane.start();
   process.stdout.write(`SSH_MANAGER_DESKTOP_READY ${JSON.stringify({ url, mcpHttpUrl })}\n`);
+  if (process.env.SSH_MANAGER_HTTP_PORT !== '0') {
+    const backgroundCheck = () => appUpdates.check().catch(() => { /* shown in Options -> Updates */ });
+    setTimeout(backgroundCheck, 8000).unref();
+    setInterval(backgroundCheck, 6 * 60 * 60 * 1000).unref();
+  }
 } catch (error) {
   console.error('Desktop runtime failed to start:', error instanceof Error ? error.message : String(error));
   await shutdown(1);

@@ -281,12 +281,15 @@ const HANDOVER_MS = 4000;
  * @property {string} [checkedAt] - ISO time of the last completed check
  * @property {string} [error] - Why the last check or download failed
  * @property {'stable'|'preview'} channel - Previews are offered newer previews and the stable release
+ * @property {'system'|'direct'} [networkMode] - Follow system proxy or connect directly
+ * @property {string|null} [detectedProxy] - Currently detected system proxy URL, if any
  *
  * @typedef {Object} AppUpdates
  * @property {() => AppUpdateSnapshot} snapshot
  * @property {() => Promise<unknown>} check
  * @property {() => Promise<unknown>} download
  * @property {() => void} install - Quits and installs; the application restarts
+ * @property {(mode: 'system'|'direct') => AppUpdateSnapshot} [setNetworkMode]
  * @property {(listener: (snapshot: AppUpdateSnapshot) => void) => (() => void)} subscribe
  */
 
@@ -746,6 +749,20 @@ export class ControlPlane {
       if (req.method === 'POST') {
         const action = url.pathname.slice('/api/app-update/'.length);
         if (action === 'check' || action === 'download' || action === 'install') return this.#appUpdateAction(action, res);
+        if (action === 'network' && this.appUpdates.setNetworkMode) {
+          return this.#readJsonBody(req, res, payload => {
+            const mode = payload?.mode;
+            if (mode !== 'system' && mode !== 'direct') {
+              return this.#json(res, 400, { error: 'Expected { mode: "system" | "direct" }' });
+            }
+            try {
+              const snapshot = this.appUpdates?.setNetworkMode?.(mode);
+              return this.#json(res, 200, snapshot);
+            } catch (error) {
+              return this.#json(res, 400, { error: error.message });
+            }
+          });
+        }
       }
     }
     if (req.method === 'DELETE' && url.pathname === '/api/hostkey') {

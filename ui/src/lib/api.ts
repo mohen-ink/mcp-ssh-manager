@@ -815,6 +815,10 @@ export interface AppUpdate {
   error?: string;
   /** A preview build is offered newer previews as well as the stable release. */
   channel: 'stable' | 'preview';
+  /** Whether update checks/downloads follow the OS proxy or connect directly. */
+  networkMode?: 'system' | 'direct';
+  /** Currently detected system proxy URL, if any. */
+  detectedProxy?: string | null;
 }
 
 export const appUpdate = {
@@ -827,6 +831,7 @@ export const appUpdate = {
   },
   check: () => post<AppUpdate>('/api/app-update/check'),
   download: () => post<AppUpdate>('/api/app-update/download'),
+  setNetworkMode: (mode: 'system' | 'direct') => post<AppUpdate>('/api/app-update/network', { mode }),
   /** The application quits and installs; the page loses its connection on purpose. */
   install: () => post<{ ok: true; restarting: true }>('/api/app-update/install'),
 };

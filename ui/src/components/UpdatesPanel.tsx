@@ -26,12 +26,13 @@ function when(iso: string | undefined): string {
 
 export function UpdatesPanel() {
   useLocale();
-  const { info, busy, error, check, download, install } = useAppUpdate();
+  const { info, busy, error, check, download, setNetworkMode, install } = useAppUpdate();
   const pending = useWorkspace(s => s.pendingCount);
   if (!info) return null;
 
   const preview = info.channel === 'preview';
   const status = info.status;
+  const networkMode = info.networkMode ?? 'system';
 
   return (
     <div className="max-w-3xl space-y-4">
@@ -135,6 +136,41 @@ export function UpdatesPanel() {
           </p>
         )}
       </div>
+
+      {info.networkMode && (
+        <div className="rounded-lg border border-border bg-card p-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <h3 className="text-sm font-medium">{tr("Update network")}</h3>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                {networkMode === 'direct'
+                  ? tr("Bypassing system proxy and connecting directly.")
+                  : info.detectedProxy
+                    ? tr("Using system proxy: {{v0}}", { v0: info.detectedProxy })
+                    : tr("No system proxy detected; connecting directly.")}
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <Button
+                size="sm"
+                variant={networkMode === 'system' ? 'default' : 'outline'}
+                disabled={busy || networkMode === 'system'}
+                onClick={() => void setNetworkMode('system')}
+              >
+                {tr("System proxy")}
+              </Button>
+              <Button
+                size="sm"
+                variant={networkMode === 'direct' ? 'default' : 'outline'}
+                disabled={busy || networkMode === 'direct'}
+                onClick={() => void setNetworkMode('direct')}
+              >
+                {tr("Direct")}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <p className="text-xs leading-relaxed text-muted-foreground">{tr("The application checks when it starts and every six hours, and tells you here, in the sidebar and once per version in a notification. The npm engine, if you use one, is updated with npm and is not part of this.")}</p>
     </div>

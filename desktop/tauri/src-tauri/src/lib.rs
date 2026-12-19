@@ -197,6 +197,12 @@ fn spawn_runtime(app: &AppHandle, smoke_test: bool) -> Result<(), String> {
         let reader = BufReader::new(stdout);
         let mut ready_seen = false;
         for line in reader.lines().map_while(Result::ok) {
+            if line.trim() == "SSH_MANAGER_DESKTOP_QUIT" {
+                quitting_arc.store(true, Ordering::SeqCst);
+                app_handle.state::<AppState>().stop_runtime();
+                app_handle.exit(0);
+                return;
+            }
             if let Some(json_str) = line.strip_prefix("SSH_MANAGER_DESKTOP_READY ") {
                 if let Ok(payload) = serde_json::from_str::<ReadyPayload>(json_str) {
                     ready_seen = true;

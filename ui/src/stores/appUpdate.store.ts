@@ -19,6 +19,7 @@ interface AppUpdateState {
   load: () => Promise<void>;
   check: () => Promise<void>;
   download: () => Promise<void>;
+  setNetworkMode: (mode: 'system' | 'direct') => Promise<void>;
   /** Resolves with the page about to lose its connection on purpose. */
   install: () => Promise<void>;
 }
@@ -44,6 +45,7 @@ export const useAppUpdate = create<AppUpdateState>(set => {
     },
     check: () => run(appUpdate.check),
     download: () => run(appUpdate.download),
+    setNetworkMode: (mode: 'system' | 'direct') => run(() => appUpdate.setNetworkMode(mode)),
     install: () => run(appUpdate.install),
   };
 });
