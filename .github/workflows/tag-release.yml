@@ -1,0 +1,217 @@
+name: Tag Release (macOS & Windows)
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tag-release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Validate tag and package versions
+        id: meta
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Tag '$TAG' does not match required vx.y.z format."
+            exit 1
+          fi
+          VERSION="${TAG#v}"
+          ROOT_VER="$(node -p "require('./package.json').version")"
+          DESKTOP_VER="$(node -p "require('./desktop/electron/package.json').version")"
+          if [[ "$ROOT_VER" != "$VERSION" ]]; then
+            echo "::error::package.json version ($ROOT_VER) does not match tag ($TAG)."
+            exit 1
+          fi
+          if [[ "$DESKTOP_VER" != "$VERSION" ]]; then
+            echo "::error::desktop/electron/package.json version ($DESKTOP_VER) does not match tag ($TAG)."
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Extract release notes from CHANGELOG.md
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        shell: python3 {0}
+        run: |
+          import os
+          import re
+          import sys
+          from pathlib import Path
+
+          tag = os.environ["TAG"].strip()
+          bare = tag.lstrip("v")
+          changelog_path = Path("CHANGELOG.md")
+          if not changelog_path.is_file():
+              print("::error::CHANGELOG.md not found.", file=sys.stderr)
+              sys.exit(1)
+
+          lines = changelog_path.read_text(encoding="utf-8").splitlines()
+          header_re = re.compile(
+              rf"^##\s+\[?v?{re.escape(bare)}\]?(?:\s*[-—–]\s*.*)?\s*$"
+          )
+
+          collecting = False
+          section: list[str] = []
+          for line in lines:
+              if not collecting:
+                  if header_re.match(line.strip()):
+                      collecting = True
+              else:
+                  if re.match(r"^##\s+", line):
+                      break
+                  section.append(line)
+
+          notes = "\n".join(section).strip()
+          if not collecting or not notes:
+              print(
+                  f"::error::No changelog entry found for {tag} in CHANGELOG.md.",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          Path("release_notes.md").write_text(notes + "\n", encoding="utf-8")
+          print(f"Extracted {len(notes)} chars of release notes for {tag}.")
+
+      - name: Upload release notes
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-notes
+          path: release_notes.md
+          if-no-files-found: error
+
+  build:
+    needs: validate
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            platform: darwin
+            build: npm run build:mac
+          - os: windows-latest
+            platform: win32
+            build: npm run build:win
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.x
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            ui/package-lock.json
+            desktop/electron/package-lock.json
+
+      - name: Install engine and interface dependencies
+        shell: bash
+        run: npm ci && npm ci --prefix ui
+
+      - name: Build interface
+        shell: bash
+        run: npm run build:ui
+
+      - name: Install desktop dependencies
+        working-directory: desktop/electron
+        shell: bash
+        run: npm ci
+
+      - name: Build desktop installers
+        working-directory: desktop/electron
+        shell: bash
+        run: |
+          ${{ matrix.build }} -- --publish never \
+            "-c.publish.owner=${{ github.repository_owner }}" \
+            "-c.publish.repo=${{ github.event.repository.name }}"
+
+      - name: Smoke test packaged macOS app
+        if: matrix.platform == 'darwin'
+        shell: bash
+        run: node scripts/smoke-desktop.mjs "desktop/electron/dist/mac-arm64/SSH Manager.app/Contents/MacOS/SSH Manager"
+
+      - name: Smoke test packaged Windows app
+        if: matrix.platform == 'win32'
+        shell: bash
+        run: node scripts/smoke-desktop.mjs "desktop/electron/dist/win-unpacked/SSH Manager.exe"
+
+      - name: Finalize hashes and blockmaps
+        working-directory: desktop/electron
+        shell: bash
+        env:
+          RELEASE_COMMIT: ${{ github.sha }}
+        run: node finalize-artifacts.mjs dist
+
+      - name: Upload desktop artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: desktop-${{ matrix.platform }}
+          path: |
+            desktop/electron/dist/*.dmg
+            desktop/electron/dist/*.zip
+            desktop/electron/dist/*.exe
+            desktop/electron/dist/*.blockmap
+            desktop/electron/dist/*.yml
+            !desktop/electron/dist/builder-*.yml
+            desktop/electron/dist/release-manifest-*.json
+          if-no-files-found: error
+
+  publish:
+    needs: [validate, build]
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Download release notes and artifacts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        shell: bash
+        run: |
+          mkdir -p release-notes release-artifacts
+          gh run download "$RUN_ID" --name release-notes --dir release-notes
+          gh run download "$RUN_ID" --name desktop-darwin --dir release-artifacts
+          gh run download "$RUN_ID" --name desktop-win32 --dir release-artifacts
+          (cd release-artifacts && sha256sum * > SHA256SUMS)
+          ls -lh release-artifacts
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.validate.outputs.tag }}
+        shell: bash
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" \
+              --title "SSH Manager ${TAG}" \
+              --notes-file release-notes/release_notes.md
+            gh release upload "$TAG" release-artifacts/* --clobber
+          else
+            gh release create "$TAG" release-artifacts/* \
+              --verify-tag \
+              --title "SSH Manager ${TAG}" \
+              --notes-file release-notes/release_notes.md
+          fi
