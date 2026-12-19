@@ -2905,7 +2905,7 @@ dependencies = [
 
 [[package]]
 name = "ssh-manager-desktop"
-version = "4.4.15"
+version = "4.4.16"
 dependencies = [
  "serde",
  "serde_json",

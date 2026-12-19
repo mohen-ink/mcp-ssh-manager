@@ -5,6 +5,17 @@ All notable changes to MCP SSH Manager will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.4.16] - 2026-12-19
+
+### 新增
+- Tauri 桌面端接入**应用内自动更新**（`src/app-updater.js`），支持启动与定时检查、流式下载进度条及 `SHA256SUMS` 完整性校验。
+- 更新网络支持自动读取系统代理（Windows 注册表 `Internet Settings`、macOS `scutil --proxy` 及环境变量 HTTP/SOCKS5 代理），并可在 **Options → Updates** 一键切换 **「跟随系统代理」** 或 **「直连」**（持久化记住选择）。
+- 支持**无感静默安装与自动重启**：Windows 退出后后台静默 `/S /D=...` 覆盖原目录并自动重启新版；macOS 后台自动挂载 DMG、替换 `.app`、清除隔离属性并重启新版（权限不足时自动回退打开 DMG）。
+
+### 优化
+- 桌面端默认窗口调整为更精致小巧的 `960 × 640`（最小 `760 × 500`）。
+- 全面启用**沉浸式无边框标题栏**：Windows 去除系统边框并采用内置右上角极简三键（最小化/最大化/关闭）与标题栏拖拽/双击最大化；macOS 启用 `Overlay` 透明标题栏与原生红绿灯融入侧边栏顶行。
+
 ## [4.4.15] - 2026-12-19
 
 ### 新增
